@@ -1,22 +1,82 @@
-Neurite Outgrowth Analysis v6.7.1
-=================================
+Neurite Outgrowth Analysis v6.8
+===============================
 
-Web edition (v6.7.2)
---------------------
+New in v6.8 (web and desktop editions)
+--------------------------------------
+1. Multi-pin ROI polygons. An ROI is no longer limited to four corners: add
+   pins with "+ Pin" (or by clicking the small dot in the middle of an edge)
+   and remove them with "− Pin" (or by right-clicking a pin). A polygon has
+   3 to 20 pins and may not cross itself.
+2. Several polygons per image, each either an included ROI or an exclusion.
+   "+ ROI" adds an included polygon and "+ Exclusion" adds one that is cut out
+   of the analysis. The analysed region is the union of the included polygons
+   minus the union of the exclusions. An image can hold up to 20 polygons and
+   must keep at least one included ROI.
+3. ROI list panel on the right. It lists every polygon of the displayed image
+   with its type, name, pin count and area. From there a polygon can be
+   selected, switched between include and exclude, renamed, hidden or shown
+   (display only; hidden polygons are still analysed) and deleted.
+4. ROI files (.pnoa). "Save ROI" writes all polygons of the displayed image to
+   a .pnoa file and "Load ROI" replaces them with the polygons from a file.
+   Files written by one edition can be read by the other. A .pnoa file is only
+   accepted for an image with exactly the same pixel dimensions; otherwise it
+   is refused with a warning and nothing changes. The export also contains one
+   roi_<image name>.pnoa per analysed image, holding the polygons as analysed.
+5. Undo and redo for ROI edits (buttons, Ctrl+Z, Ctrl+Y), kept per image.
+6. Resizable panels. The borders between the settings panel, the image, the
+   ROI list and the results table can be dragged.
+7. Results gain two columns, excluded_area_px2 and excluded_area_um2. The ROI
+   area columns now report the net analysed area (see "ROI area calculation").
+
+Results differ slightly from v6.7.x. Because an ROI can now have inner borders
+and concave corners, the ROI mask is applied a second time after thresholding
+(step 10 of the pipeline). In v6.7.x the blur could let detections spill a
+couple of pixels across the ROI border; that no longer happens. In addition,
+the ROI area is now the number of pixels in the mask instead of the geometric
+polygon area. Do not mix v6.7.x and v6.8 numbers within one comparison;
+re-analyse the image set with one version.
+
+The .pnoa format is plain JSON:
+
+    {
+      "format": "pnoa",
+      "version": 1,
+      "app": "Neurite Outgrowth Analyser v6.8 (desktop)",
+      "image": { "name": "image.tif", "width": 2048, "height": 1536 },
+      "polygons": [
+        { "name": "ROI 1", "type": "include",
+          "points": [[0, 744], [2048, 744], [2048, 994], [0, 994]] }
+      ]
+    }
+
+Points are image pixel coordinates. A file is rejected if it is not valid
+JSON, has another format version, was saved for a different image size, holds
+no included polygon, more than 20 polygons, or a polygon with fewer than 3 or
+more than 20 pins, a pin outside the image, or edges that cross.
+
+Web edition (v6.8)
+------------------
 Live: https://e-yut.github.io/neurite_outgrowth_analyser/
 
-A browser-only edition of the analyser lives on the "e-yut-web" branch
-(index.html plus the static/ folder). It needs no Python, no installation and
-no server: images are decoded and analysed inside the browser and never leave
-your machine. It reproduces the v6.7.1 pipeline step for step with OpenCV.js
-(WebAssembly) running in a Web Worker.
+The browser-only edition of the analyser is index.html plus the static/
+folder. It needs no Python, no installation and no server: images are decoded
+and analysed inside the browser and never leave your machine. It runs the same
+pipeline as the desktop script with OpenCV.js (WebAssembly) in a Web Worker.
 
 How to use it: load the 0 h reference image (the scratch gap is detected
 automatically and becomes the ROI), load the images to analyse, adjust the ROI
-by dragging its corners or the whole shape (mouse wheel zooms), set the
-parameters, press "Run analysis", then "Export results (ZIP)" to download the CSV, XLSX
-and overlay PNGs. "Load demo images" loads the two demo TIFFs from this
-repository.
+polygons (drag pins or whole shapes, add pins, add exclusions; mouse wheel
+zooms), set the parameters, press "Run analysis", then "Export results (ZIP)"
+to download the CSV, XLSX, overlay PNGs and .pnoa ROI files. "Load demo
+images" loads the two demo TIFFs from this repository.
+
+The reference image's polygons are copied to every image that has no ROI of
+its own. Editing the ROI of an analysis image gives it its own ROI; "Use
+reference ROI" returns it to the reference, and "Apply reference ROI to all"
+does that for every image. "Auto-detect gap" replaces the selected included
+polygon of the reference and keeps its exclusions. Panel sizes are remembered
+in the browser; double-click a border to reset it. In windows narrower than
+900 px the panels stack and the borders are not draggable.
 
 Additions over the desktop app: a live threshold preview that uses the real
 analysis pipeline, a per-image ROI with side-length and area readout,
@@ -27,14 +87,16 @@ New in web edition v6.7.2: a Help page with a step-by-step guide, a Tutorial
 button that walks through and highlights every part of the page, hover
 tooltips on every control, a light/dark mode toggle (sun/moon button, top
 right), and a footer with credits (created by Eylan Yutuc) and the link to
-this repository. The measurement pipeline is unchanged from v6.7.1.
+this repository.
 
-Parity: with the same ROI and parameters the web edition gives the same
-numbers as the v6.7.1 pipeline. This was checked on both demo images against
-OpenCV 5.0.0 in Python 3.13 for four parameter/ROI combinations; every column
-matched to the last digit. The known quirks of v6.7.1 are kept on purpose
-(for example, neurite length is the contour point count of the skeleton,
-which roughly doubles the length of a one-pixel-wide line).
+Parity: with the same ROI and parameters the web edition v6.7.2 gave the same
+numbers as the v6.7.1 pipeline (checked on both demo images against OpenCV
+5.0.0 in Python 3.13 for four parameter/ROI combinations). For v6.8 the two
+editions were compared on the 120 h demo image with default parameters and an
+ROI with one exclusion: neurite count, total length and both area columns
+were identical. The known quirks of v6.7.1 are kept on purpose (for example,
+neurite length is the contour point count of the skeleton, which roughly
+doubles the length of a one-pixel-wide line).
 
 Differences from the desktop app: overlays are always saved as PNG; the
 scale-bar label uses a browser font; JPEG and 16-bit images may decode
@@ -51,7 +113,9 @@ Eylan Yutuc
 
 Purpose
 -------
-Neurite Outgrowth Analysis v6.7.1 is a desktop graphical user interface (GUI)
+The rest of this document describes the desktop edition.
+
+Neurite Outgrowth Analysis v6.8 is a desktop graphical user interface (GUI)
 application for analysing neurite-like structures in microscopy images. It is
 designed to support semi-automated image processing, region-of-interest (ROI)
 selection, neurite-length quantification, visual overlay generation, and export
@@ -67,34 +131,42 @@ used for formal reporting, publication, or statistical analysis.
 
 Version
 -------
-Version: 6.7.1
-Application title: Neurite Outgrowth Analysis v6.7.1 (by Eylan Yutuc)
-Script filename: NeuriteAnalysis_v.6.7.1.py
+Version: 6.8
+Application title: Neurite Outgrowth Analysis v6.8 (by Eylan Yutuc)
+Script filename: NeuriteAnalysis_v.6.8.py
+
+The previous script, NeuriteAnalysis_v.6.7.1.py, is kept in the repository so
+that earlier analyses can be reproduced.
 
 Main features
 -------------
 1. Load one reference image, typically a 0-hour or baseline image.
 2. Load one or more images for analysis.
 3. Select an output folder for exported files.
-4. Adjust a reference ROI using a draggable quadrilateral.
+4. Define the reference ROI with multi-pin polygons (3 to 20 pins each),
+   including exclusion polygons, in an editor embedded in the main window.
 5. Adjust ROIs independently for each analysis image.
-6. View ROI side lengths and polygon area.
-7. Select the overlay display mode:
+6. Manage the polygons in the ROI list panel; undo and redo ROI edits.
+7. Save and load ROI polygons as .pnoa files.
+8. View the perimeter, longest side and area of the selected polygon.
+9. Select the overlay display mode:
    - Color
    - Grayscale
    - B/W
-8. Set the image calibration as pixels per micrometre.
-9. Configure overlay colour and line thickness.
-10. Configure image-processing and detection parameters.
-11. Preview thresholding for the first loaded image.
-12. Detect neurite-like structures using enhancement, thresholding,
+10. Set the image calibration as pixels per micrometre.
+11. Configure overlay colour and line thickness.
+12. Configure image-processing and detection parameters.
+13. Detect neurite-like structures using enhancement, thresholding,
     connected-component filtering, and skeletonisation-like processing.
-13. Calculate neurite counts and length statistics in pixels and micrometres.
-14. Calculate ROI area in square pixels and square micrometres.
-15. Export results as CSV and Excel files.
-16. Export processed overlay images as PNG files.
-17. Optionally add a calibrated scale bar to exported overlays.
-18. Optionally load a config.json file at startup to enable dark mode.
+14. Calculate neurite counts and length statistics in pixels and micrometres.
+15. Calculate the net ROI area and the excluded area in square pixels and
+    square micrometres.
+16. Export results as CSV and Excel files.
+17. Export processed overlay images and one .pnoa ROI file per image.
+18. Optionally add a calibrated scale bar to exported overlays.
+19. Optionally load a config.json file at startup to enable dark mode.
+20. Resize the settings panel, ROI list and results table by dragging the
+    borders between them.
 
 Important interpretation
 ------------------------
@@ -157,11 +229,11 @@ Starting the application
 ------------------------
 Open a terminal in the directory containing the script and run:
 
-    python NeuriteAnalysis_v.6.7.1.py
+    python NeuriteAnalysis_v.6.8.py
 
 On systems where Python 3 is invoked as python3, use:
 
-    python3 NeuriteAnalysis_v.6.7.1.py
+    python3 NeuriteAnalysis_v.6.8.py
 
 A Tkinter window should open. If the GUI does not start, check that Python,
 Tkinter, and the required packages are installed correctly.
@@ -173,18 +245,22 @@ Basic workflow
    image)". The reference image is optional for running the analysis, but it
    can be useful for establishing a consistent ROI.
 3. Load the images to analyse using the "Browse" button beside "Images to
-   analyse". Multiple files can be selected.
+   analyse". Multiple files can be selected. Loading replaces the previous
+   image list.
 4. Choose an output folder.
 5. Enter the image calibration in the "Pixels per µm" field.
 6. Configure the overlay and detection settings.
-7. Use "Adjust Reference ROI" if a reference image is loaded and a common ROI
-   should be defined.
-8. Use "Preview/Adjust ROI" to inspect or modify the ROI assigned to each image.
-9. Optionally use the threshold preview to inspect segmentation behaviour.
-10. Click "Run Analysis".
-11. Inspect the results table.
-12. Click "Export CSV & Overlays" to save the numerical results and overlay
-    images.
+7. Pick the reference in the "Image" list above the editor and adjust its ROI
+   polygons if a common ROI should be defined.
+8. Pick each analysis image in the same list to inspect or modify its ROI.
+9. Click "Run Analysis".
+10. Inspect the results table. Rows turn grey when the ROI of that image has
+    changed since the analysis.
+11. Click "Export CSV & Overlays" to save the numerical results, overlay
+    images and ROI files.
+
+The separate "Adjust Reference ROI" and "Preview/Adjust ROI" windows of
+v6.7.1 are replaced by the editor in the main window.
 
 Reference image and ROI behaviour
 ---------------------------------
@@ -192,33 +268,56 @@ The reference image is labelled as a "0 h image" in the interface, but the
 script does not require that the image actually represents zero hours. It is a
 user-defined reference image.
 
-When images are loaded, the script attempts to derive a default rectangular ROI
-from horizontal image-edge information in the reference image. If that process
-is unsuccessful, it falls back to the full image. If a reference ROI has been
-manually adjusted, it is assigned to the loaded analysis images.
+When the reference image is loaded, the script attempts to derive a default
+rectangular ROI from horizontal image-edge information. If that process is
+unsuccessful, it falls back to the full image. "Auto-detect gap" repeats the
+detection; it replaces the selected included polygon of the reference and
+keeps its exclusions.
 
-The ROI is represented as a quadrilateral with four draggable corner handles.
-The entire polygon can also be dragged. Coordinates are kept within the canvas
-bounds during interaction.
+The polygons of the reference are copied to every analysis image that has no
+ROI of its own, and follow later changes to the reference. Editing the ROI of
+an analysis image gives that image its own ROI. "Use reference ROI" returns
+the displayed image to the reference ROI and "Apply reference ROI to all" does
+so for every image. When image sizes differ, copied pins are clamped to the
+image bounds, so check the result.
 
-The reference ROI window provides:
+Editing in the image:
 
-- A zoom control.
-- A draggable quadrilateral.
-- Side-length readouts for the top, right, bottom, and left edges.
-- Polygon area in square pixels.
+- Drag a pin to move it.
+- Click the small dot in the middle of an edge, or press "+ Pin", to add a
+  pin ("+ Pin" splits the longest edge of the selected polygon).
+- Right-click a pin, or select it and press "− Pin" or the Delete key, to
+  remove it.
+- Drag inside a polygon to move the whole polygon.
+- Drag elsewhere to pan, use the mouse wheel to zoom, double-click to fit.
+- Ctrl+Z undoes and Ctrl+Y (or Ctrl+Shift+Z) redoes ROI edits.
 
-The per-image ROI window provides the same general ROI-adjustment workflow for
-each loaded image. Individual ROIs can therefore be modified when fields of
-view, image dimensions, or sample positioning differ between files.
+A polygon cannot be made to cross itself, and pins stay inside the image.
+
+The ROI list on the right shows the polygons of the displayed image. Its
+buttons switch the selected polygon between include and exclude, rename it,
+hide or show it (display only) and delete it. The last included ROI cannot be
+deleted or turned into an exclusion.
+
+"Save ROI" and "Load ROI" write and read .pnoa files (see "New in v6.8").
+
+Panel sizes are changed by dragging the borders between the panels. They are
+not remembered between runs.
 
 ROI area calculation
 --------------------
-The ROI area is calculated from the four polygon vertices using the shoelace
-formula. The stored values are:
+The ROI mask is built by filling every included polygon and then clearing
+every exclusion polygon. The stored values are counted from that mask:
 
-- roi_area_px2: ROI area in square pixels.
-- roi_area_um2: ROI area in square micrometres.
+- roi_area_px2: net analysed area, the number of mask pixels.
+- roi_area_um2: the same in square micrometres.
+- excluded_area_px2: area removed by the exclusions, counting only the parts
+  that overlap an included ROI.
+- excluded_area_um2: the same in square micrometres.
+
+roi_area_px2 plus excluded_area_px2 equals the area of the included polygons
+alone. The areas shown in the ROI list are the geometric (shoelace) areas of
+the individual polygons and can differ slightly from the pixel counts.
 
 The conversion uses the configured calibration:
 
@@ -294,39 +393,34 @@ Min length (px)
 
 Threshold preview
 -----------------
-The script contains a preview_threshold method for the first loaded analysis
-image. The preview applies the same broad thresholding sequence used by the
-analysis and displays the binary result in an OpenCV window.
-
-If the interface does not expose a dedicated threshold-preview button in the
-version being used, the method can be connected to a Tkinter button or invoked
-programmatically from a development environment.
-
-The preview uses the first image in the loaded image list and does not replace
-analysis. It is intended to help assess whether the selected top-hat, manual
-threshold, and Otsu-offset settings are reasonable.
+The desktop edition has no threshold preview (the preview_threshold method of
+v6.7.1, which had no button, was removed). The web edition offers a live
+threshold preview that uses the analysis pipeline.
 
 Image-processing pipeline
 --------------------------
 For each image, the analysis follows these main stages:
 
-1. Read the image using OpenCV.
+1. Read the image using OpenCV (once, when the image is loaded).
 2. Convert the image to grayscale.
-3. Create a binary mask from the quadrilateral ROI.
-4. Restrict the grayscale image to the ROI.
+3. Create a binary mask from the ROI polygons: included polygons filled,
+   exclusion polygons cleared.
+4. Restrict the grayscale image to the mask.
 5. Apply histogram equalisation.
 6. Invert the equalised image.
 7. Apply morphological top-hat enhancement using a rectangular kernel.
 8. Apply Gaussian blur with a 5 x 5 kernel.
 9. Apply either the manual threshold or Otsu threshold plus offset.
-10. Label connected components.
-11. Remove components below the minimum-area threshold.
-12. Generate a skeletonisation-like representation using repeated erosion,
+10. Apply the ROI mask again, so that nothing outside the ROI or inside an
+    exclusion is detected (new in v6.8).
+11. Label connected components.
+12. Remove components below the minimum-area threshold.
+13. Generate a skeletonisation-like representation using repeated erosion,
     dilation, subtraction, and accumulation.
-13. Find external contours in the resulting skeleton image.
-14. Exclude contour objects shorter than the minimum-length threshold.
-15. Calculate summary statistics from the remaining contour lengths.
-16. Draw the resulting detection mask on the selected overlay base.
+14. Find external contours in the resulting skeleton image.
+15. Exclude contour objects shorter than the minimum-length threshold.
+16. Calculate summary statistics from the remaining contour lengths.
+17. Draw the resulting detection mask on the selected overlay base.
 
 The skeletonisation stage is described in the source code as a
 "skeletonise-like thinning via morphological approach". It is not the same as
@@ -348,8 +442,10 @@ For every analysed image, the script calculates:
 - Average neurite length in micrometres.
 - Median neurite length in pixels.
 - Median neurite length in micrometres.
-- ROI area in square pixels.
-- ROI area in square micrometres.
+- Net ROI area in square pixels.
+- Net ROI area in square micrometres.
+- Excluded area in square pixels.
+- Excluded area in square micrometres.
 
 If no objects pass the filtering criteria, the numerical summary values are set
 to zero rather than causing an error.
@@ -368,6 +464,9 @@ The GUI displays the following columns:
 - Average Neurite Length (µm)
 - Median Neurite Length (px)
 - Median Neurite Length (µm)
+- ROI area and excluded area, each in px² and µm²
+
+Rows shown in grey belong to images whose ROI changed after the analysis.
 
 Hovering over a table heading displays a tooltip describing the corresponding
 measurement.
@@ -393,6 +492,15 @@ neurite_results.csv
   - med_um
   - roi_area_px2
   - roi_area_um2
+  - excluded_area_px2
+  - excluded_area_um2
+
+  The file is written as UTF-8 with a byte-order mark so that Excel opens it
+  correctly.
+
+roi_<original_filename_without_extension>.pnoa
+  The ROI polygons used for the analysis of each image. The file can be
+  loaded again with "Load ROI" in either edition.
 
 neurite_results.xlsx
   An Excel workbook containing the result records, excluding the in-memory
@@ -400,11 +508,13 @@ neurite_results.xlsx
   engine such as openpyxl. If Excel export fails, the script displays a warning
   but continues with CSV and overlay export.
 
-overlay_<original_filename>.png
-  An overlay image for each analysed file. The overlay is written as a PNG.
-  If the original file has an extension, the generated name generally retains
-  that extension after the overlay prefix; if no extension is present, .png is
-  appended. Review filenames when working with unusual input names.
+overlay_<original_filename>
+  An overlay image for each analysed file, written in the format of the
+  original file's extension; if no extension is present, .png is appended.
+  The web edition always writes PNG.
+
+If the ROI of an image was changed after the analysis, the export asks for
+confirmation: it contains the results and ROI files of the last analysis.
 
 Scale bars
 ----------
@@ -454,7 +564,8 @@ Recommended analysis practice
 1. Analyse a representative pilot image set before processing a full experiment.
 2. Confirm that the pixels-per-micrometre value is correct.
 3. Inspect the reference ROI and all per-image ROIs.
-4. Use threshold preview or equivalent inspection to evaluate segmentation.
+4. Run a pilot analysis (or use the web edition's threshold preview) to
+   evaluate segmentation.
 5. Compare detected structures against the original images.
 6. Inspect exported overlays for false positives and missed neurites.
 7. Keep processing parameters constant across images in a planned comparison,
@@ -506,8 +617,6 @@ Potential limitations
 - Different image dimensions or acquisition scales require careful ROI and
   calibration review.
 - Excel export requires an appropriate writer engine.
-- The OpenCV threshold preview opens a separate window and may require user
-  interaction to close it.
 - Tkinter and OpenCV GUI behaviour can vary between operating systems and
   headless environments.
 - The code should be tested on the target system before deployment to a wider
@@ -565,14 +674,15 @@ Source-code structure
 The script is organised into the following main components:
 
 - Imports and dependency setup.
+- Polygon geometry helpers (area, perimeter, self-intersection test).
+- .pnoa writer and reader (to_pnoa, parse_pnoa).
+- Image reading and writing that tolerates non-ASCII paths.
+- detect_gap, roi_mask and analyse_image: the measurement pipeline, usable
+  without the GUI.
 - ToolTip: hover tooltips for GUI elements.
-- DraggablePolygon: interactive quadrilateral ROI drawing and movement.
-- NeuriteApp: primary application state, interface, analysis, and export logic.
-- GUI helper methods for colour selection and file loading.
-- ROI preview and measurement methods.
-- Threshold preview method.
-- Analysis method.
-- CSV, Excel, and overlay export method.
+- Item: one loaded image with its polygons, undo history and result.
+- RoiEditor: the image canvas with pin, polygon, pan and zoom interaction.
+- NeuriteApp: interface, ROI commands, analysis and export.
 - Main application startup and optional configuration loading.
 
 Creator and attribution
@@ -586,8 +696,8 @@ interpretation.
 
 Suggested citation wording
 --------------------------
-Yutuc, E. Neurite Outgrowth Analysis v6.7.1. Python graphical image-analysis
-software for neurite-like structure quantification. Version 6.7.1.
+Yutuc, E. Neurite Outgrowth Analysis v6.8. Python graphical image-analysis
+software for neurite-like structure quantification. Version 6.8.
 
 License
 -------

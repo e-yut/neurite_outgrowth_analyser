@@ -1,10 +1,16 @@
 // Neurite Outgrowth Analyser - web edition: user interface.
 import { Viewer } from './viewer.js';
 import { COLUMNS, cellText, readoutText } from './format.js';
-import { buildZip, download, drawScaleBar } from './exporter.js';
+import { buildZip, download, drawScaleBar, fileStem } from './exporter.js';
+import {
+  MIN_PINS, MAX_PINS, MAX_POLYGONS, clonePolys, geometryKey, polygonArea, polygonPerimeter,
+  nextName, toPnoa, parsePnoa,
+} from './roi.js';
 
-const Pipeline = globalThis.NeuritePipeline; // pure helpers (statistics, ROI readout)
+const Pipeline = globalThis.NeuritePipeline; // pure helpers (statistics)
 const STORE_KEY = 'neurite-outgrowth-web-v1';
+const LAYOUT_KEY = 'neurite-outgrowth-layout';
+const UNDO_LIMIT = 100;
 const DEMO = ['demo_image_0h_post-scratch.tif', 'demo_image_120h_post-scratch.tif'];
 
 const DEFAULTS = {
@@ -205,6 +211,7 @@ function setParam(key, value) {
     markStale();
     if (key !== 'ppm') schedulePreview();
     updateReadout();
+    renderRoiList();
   } else if (key === 'mode' || key === 'color' || key === 'thickness') {
     scheduleRepaint();
   } else {
@@ -249,36 +256,211 @@ async function loadFile(file) {
   canvas.width = width;
   canvas.height = height;
   canvas.getContext('2d').putImageData(imageData, 0, 0);
-  return { id, name: file.name, width, height, canvas, roi: null, custom: false, result: null, overlay: null, stale: false };
+  return {
+    id, name: file.name, width, height, canvas,
+    rois: null, // [{ name, type: 'include' | 'exclude', points, visible }]
+    selRoi: 0,
+    undo: [],
+    redo: [],
+    custom: false, result: null, overlay: null, stale: false,
+  };
 }
+
+/* ---------- ROI polygon sets ---------- */
 
 function fullRoi(it) {
-  return [[0, 0], [it.width, 0], [it.width, it.height], [0, it.height]];
+  return [{
+    name: 'ROI 1',
+    type: 'include',
+    points: [[0, 0], [it.width, 0], [it.width, it.height], [0, it.height]],
+    visible: true,
+  }];
 }
 
-function refRoiFor(it) {
+// The reference polygon set, fitted to an image (pins are clamped to its size).
+function refRoisFor(it) {
   if (!state.ref) return fullRoi(it);
-  return state.ref.roi.map((p) => [Math.min(it.width, p[0]), Math.min(it.height, p[1])]);
+  const rois = state.ref.rois
+    .map((q) => ({
+      name: q.name,
+      type: q.type,
+      points: q.points.map((p) => [Math.min(it.width, p[0]), Math.min(it.height, p[1])]),
+      visible: true,
+    }))
+    .filter((q) => polygonArea(q.points) > 0); // collapsed by clamping on a smaller image
+  return rois.some((q) => q.type === 'include') ? rois : fullRoi(it);
 }
 
 function propagateRefRoi(force) {
   for (const it of state.images) {
-    if (force || !it.custom) {
-      const roi = refRoiFor(it);
-      if (String(roi) !== String(it.roi)) {
-        it.roi = roi;
-        if (it.result) it.stale = true;
-      }
-      it.custom = false;
+    if (!force && it.custom) continue;
+    const rois = refRoisFor(it);
+    if (geometryKey(rois) !== geometryKey(it.rois)) {
+      it.rois = rois;
+      it.selRoi = Math.min(it.selRoi, rois.length - 1);
+      it.undo = [];
+      it.redo = [];
+      if (it.result) it.stale = true;
+    } else {
+      rois.forEach((q, i) => { it.rois[i].name = q.name; });
     }
+    it.custom = false;
   }
+}
+
+function snapshot(it) {
+  return { rois: clonePolys(it.rois), selRoi: it.selRoi, custom: it.custom };
+}
+
+function pushUndo(it) {
+  it.undo.push(snapshot(it));
+  if (it.undo.length > UNDO_LIMIT) it.undo.shift();
+  it.redo = [];
+}
+
+// Call after the polygon set of an image changed. geometry: false for a rename only.
+function roiChanged(it, geometry) {
+  if (isRef(it)) {
+    propagateRefRoi(false);
+  } else if (geometry) {
+    it.custom = true;
+    if (it.result) it.stale = true;
+  }
+  renderAll();
+  if (geometry) schedulePreview();
+}
+
+function stepHistory(from, to) {
+  const it = selected();
+  if (!it || state.busy || state.tab !== 'roi' || !it[from].length) return;
+  it[to].push(snapshot(it));
+  const s = it[from].pop();
+  const before = geometryKey(it.rois);
+  it.rois = s.rois;
+  it.selRoi = s.selRoi;
+  const changed = geometryKey(it.rois) !== before;
+  if (isRef(it)) {
+    propagateRefRoi(false);
+  } else {
+    it.custom = s.custom || geometryKey(it.rois) !== geometryKey(refRoisFor(it));
+    if (changed && it.result) it.stale = true;
+  }
+  renderAll();
+}
+
+function includeCount(it) {
+  return it.rois.filter((q) => q.type === 'include').length;
+}
+
+function addPolygon(type) {
+  const it = selected();
+  if (!it || state.busy || state.tab !== 'roi') return;
+  if (it.rois.length >= MAX_POLYGONS) {
+    setStatus(`An image can have at most ${MAX_POLYGONS} polygons.`, 'error');
+    return;
+  }
+  pushUndo(it);
+  // A box around the image centre, shifted a little each time so new polygons do not stack exactly.
+  const k = 0.375 + (it.rois.length % 6) * 0.03;
+  const x0 = Math.round(it.width * k);
+  const y0 = Math.round(it.height * k);
+  const x1 = Math.round(it.width * (k + 0.25));
+  const y1 = Math.round(it.height * (k + 0.25));
+  const q = { name: nextName(it.rois, type), type, points: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]], visible: true };
+  it.rois = it.rois.concat([q]);
+  it.selRoi = it.rois.length - 1;
+  roiChanged(it, true);
+  setStatus(type === 'exclude'
+    ? `${q.name} added: the area inside it is left out of the analysis. Drag its pins into place.`
+    : `${q.name} added. Drag its pins into place.`);
+}
+
+function deletePolygon(i) {
+  const it = selected();
+  if (!it || state.busy) return;
+  const q = it.rois[i];
+  if (q.type === 'include' && includeCount(it) === 1) {
+    setStatus('At least one included ROI must remain.', 'error');
+    return;
+  }
+  pushUndo(it);
+  it.rois = it.rois.filter((_, j) => j !== i);
+  if (it.selRoi > i || it.selRoi >= it.rois.length) it.selRoi = Math.max(0, it.selRoi - 1);
+  roiChanged(it, true);
+  setStatus(`${q.name} deleted.`);
+}
+
+function switchPolygonType(i) {
+  const it = selected();
+  if (!it || state.busy) return;
+  const q = it.rois[i];
+  if (q.type === 'include' && includeCount(it) === 1) {
+    setStatus('At least one included ROI must remain.', 'error');
+    return;
+  }
+  pushUndo(it);
+  const type = q.type === 'include' ? 'exclude' : 'include';
+  const rest = it.rois.filter((_, j) => j !== i);
+  // Default names follow the type; a name the user chose is kept.
+  const name = /^(ROI|Exclusion) \d+$/.test(q.name) ? nextName(rest, type) : q.name;
+  it.rois = it.rois.map((p, j) => (j === i ? Object.assign({}, p, { type, name }) : p));
+  roiChanged(it, true);
+  setStatus(type === 'exclude' ? `${name} is now excluded from the analysis.` : `${name} is now included in the analysis.`);
+}
+
+function renamePolygon(i, raw) {
+  const it = selected();
+  const name = raw.trim().slice(0, 40);
+  if (!it || !it.rois[i] || !name || name === it.rois[i].name) return false;
+  pushUndo(it);
+  it.rois[i].name = name;
+  roiChanged(it, false);
+  return true;
+}
+
+function selectPolygon(i) {
+  const it = selected();
+  if (!it || !it.rois[i]) return;
+  it.selRoi = i;
+  // Update in place: rebuilding the list here would swallow the double-click that renames.
+  Array.from($('roiList').children).forEach((li, j) => li.classList.toggle('sel', j === i));
+  if (state.tab !== 'overlay') viewer.setRois(it.rois, i, state.tab === 'roi');
+  updateReadout();
+  updateButtons();
+}
+
+function saveRoiFile() {
+  const it = selected();
+  if (!it) return;
+  const name = fileStem(it.name) + '.pnoa';
+  download(toPnoa(it.name, it.width, it.height, it.rois), name, 'application/json');
+  setStatus(`ROI saved as ${name} (${it.rois.length} polygon${it.rois.length === 1 ? '' : 's'}).`);
+}
+
+async function loadRoiFile(file) {
+  const it = selected();
+  if (!it || !file || state.busy) return;
+  let polys;
+  try {
+    polys = parsePnoa(await file.text(), it.width, it.height);
+  } catch (err) {
+    setStatus(`${file.name} was not loaded. ${err.message}`, 'error');
+    return;
+  }
+  pushUndo(it);
+  it.rois = polys;
+  it.selRoi = 0;
+  state.tab = 'roi';
+  roiChanged(it, true);
+  setStatus(`${file.name} loaded: ${polys.length} polygon${polys.length === 1 ? '' : 's'}` +
+    (isRef(it) ? ', copied to every image without its own ROI.' : ` for ${it.name}.`));
 }
 
 async function setReference(file) {
   await busy(`Loading reference ${file.name}…`, async () => {
     const it = await loadFile(file);
     const r = await call('autoRoi', { id: it.id });
-    it.roi = r.roi;
+    it.rois = [{ name: 'ROI 1', type: 'include', points: r.roi, visible: true }];
     it.autoFound = r.found;
     if (state.ref) await call('remove', { id: state.ref.id });
     state.ref = it;
@@ -300,7 +482,7 @@ async function addImages(files) {
       setStatus(`Loading ${f.name} (${++n}/${files.length})…`, 'busy');
       try {
         const it = await loadFile(f);
-        it.roi = refRoiFor(it);
+        it.rois = refRoisFor(it);
         state.images.push(it);
         if (!state.sel) state.sel = it.id;
       } catch (err) {
@@ -357,10 +539,11 @@ async function runAnalysis() {
     let n = 0;
     for (const it of state.images) {
       setStatus(`Analysing ${it.name} (${++n}/${state.images.length})…`, 'busy');
-      const roi = it.roi.map((p) => p.slice());
+      const roi = clonePolys(it.rois);
       const r = await call('analyse', { id: it.id, roi, params, overlay: overlayParams() });
       it.result = {
-        row: Pipeline.summarise(it.name, r.lengths, roi, ppm),
+        row: Pipeline.summarise(it.name, r.lengths, r.area, ppm),
+        pnoa: toPnoa(it.name, it.width, it.height, roi), // the ROI these numbers were measured with
         thr: r.thr,
         otsu: r.otsu,
         components: r.components,
@@ -429,19 +612,19 @@ async function exportZip() {
     return;
   }
   await busy('Building ZIP…', async () => {
-    const entries = done.map((it) => ({ row: it.result.row, overlay: it.overlay }));
+    const entries = done.map((it) => ({ row: it.result.row, overlay: it.overlay, pnoa: it.result.pnoa }));
     const { zip, xlsxError } = await buildZip(entries, scaleBar(), state.params.ppm);
     download(zip, 'neurite_results.zip', 'application/zip');
     setStatus(xlsxError
-      ? `Exported CSV and overlays (Excel export failed: ${xlsxError.message}).`
-      : `Exported CSV, XLSX and ${done.length} overlay${done.length === 1 ? '' : 's'} as neurite_results.zip.`);
+      ? `Exported CSV, overlays and ROI files (Excel export failed: ${xlsxError.message}).`
+      : `Exported CSV, XLSX and ${done.length} overlay${done.length === 1 ? '' : 's'} with ROI files as neurite_results.zip.`);
   });
 }
 
 /* ---------- threshold preview ---------- */
 
 function previewKey(it) {
-  return it.id + '|' + it.roi.join(';') + '|' + JSON.stringify(detectionParams());
+  return it.id + '|' + geometryKey(it.rois) + '|' + JSON.stringify(detectionParams());
 }
 
 let previewTimer = 0;
@@ -466,7 +649,7 @@ async function runPreview() {
       const key = previewKey(it);
       if (state.preview && state.preview.key === key) break;
       $('viewInfo').textContent = 'Computing threshold preview…';
-      const r = await call('preview', { id: it.id, roi: it.roi, params: detectionParams() });
+      const r = await call('preview', { id: it.id, roi: clonePolys(it.rois), params: detectionParams() });
       state.preview = {
         key,
         canvas: toCanvas(r.rgba, it.width, it.height, state.preview && state.preview.canvas),
@@ -527,6 +710,133 @@ function updateButtons() {
   $('btnAuto').disabled = state.busy || !it || !isRef(it);
   $('btnResetRoi').disabled = state.busy || !it || isRef(it);
   $('btnApplyAll').disabled = state.busy || !state.ref || !state.images.length;
+
+  const editing = !state.busy && !!it && state.tab === 'roi';
+  const q = editing ? it.rois[it.selRoi] : null;
+  const pins = q && q.visible !== false ? q.points.length : 0;
+  $('btnAddPin').disabled = !pins || pins >= MAX_PINS;
+  $('btnRemovePin').disabled = !pins || pins <= MIN_PINS;
+  $('btnAddInclude').disabled = !editing || it.rois.length >= MAX_POLYGONS;
+  $('btnAddExclude').disabled = !editing || it.rois.length >= MAX_POLYGONS;
+  $('btnSaveRoi').disabled = state.busy || !it;
+  $('btnLoadRoi').disabled = state.busy || !it;
+  $('btnUndo').disabled = !editing || !it.undo.length;
+  $('btnRedo').disabled = !editing || !it.redo.length;
+}
+
+function areaText(px2) {
+  const ppm = state.params.ppm;
+  const px = `${Math.round(px2).toLocaleString('en-US')} px²`;
+  return ppm > 0 ? `${px} · ${Math.round(px2 / (ppm * ppm)).toLocaleString('en-US')} µm²` : px;
+}
+
+function startRename(i, label) {
+  const it = selected();
+  if (!it || state.busy) return;
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.className = 'roi-rename';
+  input.maxLength = 40;
+  input.value = it.rois[i].name;
+  input.setAttribute('aria-label', 'Polygon name');
+  let finished = false;
+  const finish = (commit) => {
+    if (finished) return;
+    finished = true;
+    if (!commit || !renamePolygon(i, input.value)) renderRoiList();
+  };
+  input.addEventListener('click', (e) => e.stopPropagation());
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') finish(true);
+    else if (e.key === 'Escape') finish(false);
+  });
+  input.addEventListener('blur', () => finish(true));
+  label.replaceWith(input);
+  input.focus();
+  input.select();
+}
+
+function renderRoiList() {
+  const it = selected();
+  const list = $('roiList');
+  list.textContent = '';
+  if (!it) {
+    $('roiPanelHint').textContent = 'Load an image to see its polygons.';
+    $('roiTotals').textContent = '';
+    return;
+  }
+  $('roiPanelHint').textContent = isRef(it)
+    ? `Reference: ${it.name}`
+    : `${it.name} (${it.custom ? 'own ROI' : state.ref ? 'reference ROI' : 'no reference'})`;
+  const lastInclude = includeCount(it) === 1;
+  it.rois.forEach((q, i) => {
+    const li = document.createElement('li');
+    if (i === it.selRoi) li.classList.add('sel');
+    if (q.visible === false) li.classList.add('hidden-roi');
+    li.addEventListener('click', () => selectPolygon(i));
+
+    const head = document.createElement('div');
+    head.className = 'roi-head';
+    const locked = q.type === 'include' && lastInclude;
+
+    const badge = document.createElement('button');
+    badge.type = 'button';
+    badge.className = 'badge ' + q.type;
+    badge.textContent = q.type === 'include' ? 'Included' : 'Excluded';
+    badge.disabled = locked;
+    badge.title = locked
+      ? 'At least one included ROI must remain.'
+      : q.type === 'include' ? 'Included in the analysis. Click to exclude this area instead.'
+        : 'Excluded from the analysis. Click to include this area instead.';
+    badge.addEventListener('click', (e) => {
+      e.stopPropagation();
+      switchPolygonType(i);
+    });
+
+    const label = document.createElement('span');
+    label.className = 'roi-name';
+    label.textContent = q.name;
+    label.title = q.name + ' (double-click to rename)';
+    label.addEventListener('dblclick', () => startRename(i, label));
+
+    const eye = document.createElement('button');
+    eye.type = 'button';
+    eye.className = 'icon';
+    eye.textContent = q.visible === false ? '◌' : '●';
+    eye.title = q.visible === false
+      ? `Show the outline of ${q.name}`
+      : `Hide the outline of ${q.name} (it still counts in the analysis)`;
+    eye.setAttribute('aria-label', eye.title);
+    eye.addEventListener('click', (e) => {
+      e.stopPropagation();
+      q.visible = q.visible === false;
+      renderRoiList();
+      refreshView();
+      updateButtons();
+    });
+
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.className = 'icon';
+    del.textContent = '×';
+    del.disabled = locked;
+    del.title = locked ? 'At least one included ROI must remain.' : 'Delete ' + q.name;
+    del.setAttribute('aria-label', 'Delete ' + q.name);
+    del.addEventListener('click', (e) => {
+      e.stopPropagation();
+      deletePolygon(i);
+    });
+
+    head.append(badge, label, eye, del);
+    const meta = document.createElement('div');
+    meta.className = 'roi-meta';
+    meta.textContent = `${q.points.length} pins · ${areaText(polygonArea(q.points))}`;
+    li.append(head, meta);
+    list.appendChild(li);
+  });
+  const inc = includeCount(it);
+  $('roiTotals').textContent =
+    `${inc} included, ${it.rois.length - inc} excluded (${it.rois.length} of ${MAX_POLYGONS} polygons).`;
 }
 
 function renderLists() {
@@ -599,7 +909,16 @@ function renderResults() {
 
 function updateReadout() {
   const it = selected();
-  $('readout').textContent = it && it.roi ? readoutText(Pipeline.roiReadout(it.roi), state.params.ppm) : '';
+  const q = it ? it.rois[it.selRoi] : null;
+  $('readout').textContent = q
+    ? readoutText({
+      name: q.name,
+      pins: q.points.length,
+      maxPins: MAX_PINS,
+      perimeter: polygonPerimeter(q.points),
+      area: polygonArea(q.points),
+    }, state.params.ppm)
+    : '';
 }
 
 function refreshView() {
@@ -611,20 +930,21 @@ function refreshView() {
   });
   const info = $('viewInfo');
   if (!it) {
-    viewer.setRoi(null, false);
+    viewer.setRois(null, -1, false);
     viewer.setSource(null, 0, 0, 'Load a reference image and images to analyse, or try the demo images.');
     info.textContent = '';
     updateReadout();
     return;
   }
   if (state.tab === 'roi') {
-    viewer.setRoi(it.roi, true);
+    viewer.setRois(it.rois, it.selRoi, true);
     viewer.setSource(it.canvas, it.width, it.height);
+    const how = 'Drag a pin or the whole shape; click a dot on an edge to add a pin, right-click a pin to remove it.';
     info.textContent = isRef(it)
-      ? 'Drag a corner or the whole shape. The reference ROI is copied to every image that has not been adjusted individually.'
-      : (it.custom ? 'This image has its own ROI.' : 'Using the reference ROI.') + ' Drag a corner or the whole shape to adjust it for this image only.';
+      ? how + ' The reference ROI is copied to every image that has not been adjusted individually.'
+      : (it.custom ? 'This image has its own ROI. ' : 'Using the reference ROI. ') + how + ' Changes apply to this image only.';
   } else if (state.tab === 'preview') {
-    viewer.setRoi(it.roi, false);
+    viewer.setRois(it.rois, it.selRoi, false);
     const pv = state.preview && state.preview.key === previewKey(it) ? state.preview : null;
     if (pv) {
       viewer.setSource(pv.canvas, it.width, it.height);
@@ -638,7 +958,7 @@ function refreshView() {
       runPreview();
     }
   } else {
-    viewer.setRoi(null, false);
+    viewer.setRois(null, -1, false);
     if (it.overlay && it.result) {
       let src = it.overlay;
       if (state.params.sbOn) {
@@ -664,6 +984,7 @@ function refreshView() {
 
 function renderAll() {
   renderLists();
+  renderRoiList();
   renderResults();
   refreshView();
   updateButtons();
@@ -676,20 +997,97 @@ function select(id) {
 
 /* ---------- wiring ---------- */
 
-function onRoiChange(roi, done) {
-  const it = selected();
-  if (!it) return;
-  it.roi = roi.map((p) => p.slice());
-  if (isRef(it)) {
-    propagateRefRoi(false);
-  } else {
-    it.custom = true;
-    if (it.result) it.stale = true;
+function wireViewer() {
+  viewer.onBeforeEdit = () => {
+    const it = selected();
+    if (it) pushUndo(it);
+  };
+  viewer.onEdit = (done) => {
+    const it = selected();
+    if (!it) return;
+    if (done) roiChanged(it, true);
+    else updateReadout();
+  };
+  viewer.onSelect = (i) => selectPolygon(i);
+  viewer.onReject = (message) => setStatus(message, 'error');
+}
+
+/* ---------- resizable panels ---------- */
+
+const SPLITS = [
+  { id: 'splitLeft', prop: '--left-w', horizontal: true, sign: 1, min: 220,
+    max: () => Math.min(600, window.innerWidth * 0.45), pane: () => document.querySelector('aside.panel') },
+  { id: 'splitRight', prop: '--right-w', horizontal: true, sign: -1, min: 180,
+    max: () => Math.min(500, window.innerWidth * 0.4), pane: () => $('roiPanel') },
+  { id: 'splitBottom', prop: '--bottom-h', horizontal: false, sign: -1, min: 80,
+    max: () => document.querySelector('.work').clientHeight * 0.7, pane: () => document.querySelector('.tablewrap') },
+];
+
+function loadLayout() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(LAYOUT_KEY) || '{}');
+    return saved && typeof saved === 'object' ? saved : {};
+  } catch (e) {
+    return {};
   }
-  updateReadout();
-  if (done) {
-    renderLists();
-    renderResults();
+}
+
+function initSplitters() {
+  const layout = loadLayout();
+  const root = document.documentElement;
+  const save = () => {
+    try {
+      localStorage.setItem(LAYOUT_KEY, JSON.stringify(layout));
+    } catch (e) { /* ignore */ }
+  };
+  for (const s of SPLITS) {
+    const el = $(s.id);
+    const size = () => {
+      const r = s.pane().getBoundingClientRect();
+      return s.horizontal ? r.width : r.height;
+    };
+    const set = (px) => {
+      const v = Math.round(Math.max(s.min, Math.min(Math.max(s.min, s.max()), px)));
+      root.style.setProperty(s.prop, v + 'px');
+      layout[s.prop] = v;
+    };
+    if (Number.isFinite(layout[s.prop])) set(layout[s.prop]);
+
+    let drag = null;
+    el.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      drag = { at: s.horizontal ? e.clientX : e.clientY, size: size() };
+      try {
+        el.setPointerCapture(e.pointerId);
+      } catch (err) { /* capture is a convenience only */ }
+      el.classList.add('dragging');
+      document.body.classList.add('resizing', s.horizontal ? 'resizing-v' : 'resizing-h');
+      e.preventDefault();
+    });
+    el.addEventListener('pointermove', (e) => {
+      if (drag) set(drag.size + s.sign * ((s.horizontal ? e.clientX : e.clientY) - drag.at));
+    });
+    const end = () => {
+      if (!drag) return;
+      drag = null;
+      el.classList.remove('dragging');
+      document.body.classList.remove('resizing', 'resizing-v', 'resizing-h');
+      save();
+    };
+    el.addEventListener('pointerup', end);
+    el.addEventListener('pointercancel', end);
+    el.addEventListener('dblclick', () => {
+      root.style.removeProperty(s.prop);
+      delete layout[s.prop];
+      save();
+    });
+    el.addEventListener('keydown', (e) => {
+      const keys = s.horizontal ? { ArrowLeft: -1, ArrowRight: 1 } : { ArrowUp: -1, ArrowDown: 1 };
+      if (!(e.key in keys)) return;
+      e.preventDefault();
+      set(size() + s.sign * keys[e.key] * 16);
+      save();
+    });
   }
 }
 
@@ -736,7 +1134,8 @@ function init() {
   showParams();
 
   viewer = new Viewer($('view'));
-  viewer.onRoiChange = onRoiChange;
+  wireViewer();
+  initSplitters();
 
   dropZone('dropRef', 'fileRef', (files) => files[0] && setReference(files[0]));
   dropZone('dropImgs', 'fileImgs', addImages);
@@ -774,29 +1173,63 @@ function init() {
   document.querySelectorAll('.tab').forEach((b) => b.addEventListener('click', () => {
     state.tab = b.dataset.tab;
     refreshView();
+    updateButtons();
   }));
   $('zoomIn').addEventListener('click', () => viewer.zoomBy(1.25));
   $('zoomOut').addEventListener('click', () => viewer.zoomBy(0.8));
   $('zoomFit').addEventListener('click', () => viewer.fit());
 
   $('btnAuto').addEventListener('click', () => busy('Detecting scratch gap…', async () => {
-    const r = await call('autoRoi', { id: state.ref.id });
-    state.ref.roi = r.roi;
+    const it = state.ref;
+    const r = await call('autoRoi', { id: it.id });
+    pushUndo(it);
+    // The detected gap replaces the selected included ROI (else the first one); exclusions are kept.
+    const cur = it.rois[it.selRoi];
+    const i = cur && cur.type === 'include' ? it.selRoi : it.rois.findIndex((q) => q.type === 'include');
+    it.rois = it.rois.map((q, j) => (j === i ? Object.assign({}, q, { points: r.roi, visible: true }) : q));
+    it.selRoi = i;
     propagateRefRoi(false);
     setStatus(r.found ? 'Scratch gap detected.' : 'No scratch gap detected; ROI set to the full image.');
   }));
   $('btnResetRoi').addEventListener('click', () => {
     const it = selected();
     if (!it || isRef(it)) return;
-    const roi = refRoiFor(it);
-    if (String(roi) !== String(it.roi) && it.result) it.stale = true;
-    it.roi = roi;
+    const rois = refRoisFor(it);
+    pushUndo(it);
+    if (geometryKey(rois) !== geometryKey(it.rois) && it.result) it.stale = true;
+    it.rois = rois;
+    it.selRoi = 0;
     it.custom = false;
     renderAll();
+    schedulePreview();
   });
   $('btnApplyAll').addEventListener('click', () => {
     propagateRefRoi(true);
     renderAll();
+  });
+
+  $('btnAddPin').addEventListener('click', () => viewer.addPin());
+  $('btnRemovePin').addEventListener('click', () => viewer.removePin());
+  $('btnAddInclude').addEventListener('click', () => addPolygon('include'));
+  $('btnAddExclude').addEventListener('click', () => addPolygon('exclude'));
+  $('btnSaveRoi').addEventListener('click', saveRoiFile);
+  $('btnLoadRoi').addEventListener('click', () => $('roiFile').click());
+  $('roiFile').addEventListener('change', () => {
+    const file = $('roiFile').files[0];
+    $('roiFile').value = '';
+    loadRoiFile(file);
+  });
+  $('btnUndo').addEventListener('click', () => stepHistory('undo', 'redo'));
+  $('btnRedo').addEventListener('click', () => stepHistory('redo', 'undo'));
+  document.addEventListener('keydown', (e) => {
+    if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+    const k = e.key.toLowerCase();
+    if (k !== 'z' && k !== 'y') return;
+    if (e.target.closest && e.target.closest('input, select, textarea, dialog')) return;
+    if ($('helpDialog').open) return;
+    e.preventDefault();
+    if (k === 'y' || e.shiftKey) stepHistory('redo', 'undo');
+    else stepHistory('undo', 'redo');
   });
 
   renderAll();

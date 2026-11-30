@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Neurite Outgrowth Analyser (web edition v6.7.2)</title>
+  <title>Neurite Outgrowth Analyser (web edition v6.8)</title>
   <meta name="description" content="Measure neurite outgrowth in scratch-assay microscopy images, entirely in your browser. No install, no upload.">
   <link rel="stylesheet" href="static/css/app.css">
   <script>
@@ -21,7 +21,7 @@
 </head>
 <body>
   <header class="top">
-    <h1>Neurite Outgrowth Analyser <span class="sub">web edition v6.7.2</span></h1>
+    <h1>Neurite Outgrowth Analyser <span class="sub">web edition v6.8</span></h1>
     <p class="privacy">Runs entirely in your browser. Images never leave this device.</p>
     <div class="top-actions">
       <button type="button" id="btnHelp" class="secondary" title="Open the step-by-step guide">Help</button>
@@ -119,13 +119,16 @@
       </section>
     </aside>
 
+    <div class="splitter splitter-v" id="splitLeft" role="separator" aria-orientation="vertical" tabindex="0"
+      aria-label="Resize the settings panel" title="Drag to resize the settings panel (double-click to reset)"></div>
+
     <div class="work">
       <section class="viewer" aria-label="Image viewer">
         <div class="toolbar">
           <label class="vh" for="itemSel">Image shown</label>
           <select id="itemSel" title="Choose which loaded image is shown in the viewer"></select>
           <div class="tabs" role="tablist">
-            <button type="button" class="tab" role="tab" data-tab="roi" title="Show the image with its editable region of interest (drag corners or the whole shape)">ROI</button>
+            <button type="button" class="tab" role="tab" data-tab="roi" title="Show the image with its editable ROI polygons (drag pins or a whole shape)">ROI</button>
             <button type="button" class="tab" role="tab" data-tab="preview" title="Live preview of the binary threshold stage of the real analysis pipeline">Threshold preview</button>
             <button type="button" class="tab" role="tab" data-tab="overlay" title="Show the analysed overlay with detected neurites painted on the image">Overlay</button>
           </div>
@@ -139,11 +142,26 @@
           <button type="button" id="btnAuto" title="Detect the scratch gap in the reference image again">Auto-detect gap</button>
           <button type="button" id="btnResetRoi" title="Discard this image's own ROI and use the reference ROI">Use reference ROI</button>
           <button type="button" id="btnApplyAll" title="Copy the reference ROI to every image, replacing individual adjustments">Apply reference ROI to all</button>
+          <span class="sep" aria-hidden="true"></span>
+          <button type="button" id="btnAddPin" title="Add a pin to the selected polygon, on its longest edge (up to 20 pins). You can also click a round marker in the middle of an edge">+ Pin</button>
+          <button type="button" id="btnRemovePin" title="Remove the highlighted pin of the selected polygon (at least 3 pins remain). You can also right-click a pin">− Pin</button>
+          <button type="button" id="btnAddInclude" title="Add another polygon whose inside is analysed">+ ROI</button>
+          <button type="button" id="btnAddExclude" title="Add a polygon whose inside is left out of the analysis">+ Exclusion</button>
+          <span class="sep" aria-hidden="true"></span>
+          <button type="button" id="btnSaveRoi" title="Save this image's ROI polygons as a .pnoa file">Save ROI</button>
+          <button type="button" id="btnLoadRoi" title="Load ROI polygons from a .pnoa file onto this image (the image size must match)">Load ROI</button>
+          <input type="file" id="roiFile" accept=".pnoa,application/json" hidden>
+          <span class="sep" aria-hidden="true"></span>
+          <button type="button" id="btnUndo" title="Undo the last ROI change (Ctrl+Z)" aria-label="Undo ROI change">↶</button>
+          <button type="button" id="btnRedo" title="Redo the ROI change (Ctrl+Y)" aria-label="Redo ROI change">↷</button>
           <pre id="readout" class="readout" aria-live="off"></pre>
         </div>
-        <div class="stage" title="Image viewer. In the ROI tab drag the corner handles to reshape the region, drag inside it to move it, and use the mouse wheel to zoom"><canvas id="view"></canvas></div>
+        <div class="stage" title="Image viewer. In the ROI tab drag a pin to reshape a polygon, click a round edge marker to add a pin, right-click a pin to remove it, drag inside a polygon to move it, and use the mouse wheel to zoom"><canvas id="view"></canvas></div>
         <p id="viewInfo" class="info"></p>
       </section>
+
+      <div class="splitter splitter-h" id="splitBottom" role="separator" aria-orientation="horizontal" tabindex="0"
+        aria-label="Resize the results table" title="Drag to resize the results table (double-click to reset)"></div>
 
       <section class="results" aria-label="Results">
         <div class="tablewrap">
@@ -156,11 +174,24 @@
         <p id="staleNote" class="stale-note" hidden>Greyed rows are out of date: the ROI or settings changed after they were computed. Run the analysis again.</p>
       </section>
     </div>
+
+    <div class="splitter splitter-v" id="splitRight" role="separator" aria-orientation="vertical" tabindex="0"
+      aria-label="Resize the ROI panel" title="Drag to resize the ROI panel (double-click to reset)"></div>
+
+    <aside class="roi-panel" id="roiPanel" aria-label="ROI polygons">
+      <h2>ROI polygons</h2>
+      <p class="hint" id="roiPanelHint">Load an image to see its polygons.</p>
+      <ul id="roiList" class="roi-list"></ul>
+      <p class="hint roi-total" id="roiTotals"></p>
+      <p class="hint">The analysed region is every <span class="badge include">include</span> polygon minus every
+        <span class="badge exclude">exclude</span> polygon. Hiding a polygon only hides its outline: it still
+        counts in the analysis.</p>
+    </aside>
   </main>
 
   <footer class="bottom">
     <p>
-      Neurite Outgrowth Analyser — web edition v6.7.2 (same measurement pipeline as desktop v6.7.1).
+      Neurite Outgrowth Analyser — web edition v6.8 (same measurement pipeline and .pnoa ROI files as desktop v6.8).
       Created by <strong>Eylan Yutuc</strong> ·
       <a class="repo" href="https://github.com/e-yut/neurite_outgrowth_analyser">Source &amp; desktop version</a>
     </p>
@@ -176,7 +207,8 @@
     </div>
     <div class="help-body">
       <p>This app measures neurite outgrowth into a scratch wound, entirely in your browser. Nothing is uploaded —
-        images never leave your device. It reproduces the measurement pipeline of the desktop Python app v6.7.1.</p>
+        images never leave your device. It uses the same measurement pipeline and the same <code>.pnoa</code> ROI files as the desktop Python
+        app v6.8.</p>
 
       <h3>1. Load the reference image</h3>
       <p>Drop (or click to pick) the <strong>0 h post-scratch</strong> image in the first box. TIFF, PNG and JPG work.
@@ -189,11 +221,29 @@
         list or the results table.</p>
 
       <h3>3. Check and adjust the ROI</h3>
-      <p>In the <strong>ROI</strong> tab, drag any of the four corner handles to reshape the quadrilateral, or drag
-        inside it to move the whole shape. Zoom with the mouse wheel or the −/Fit/+ buttons. The side lengths and
-        the area are shown live next to the ROI tools. <strong>Auto-detect gap</strong> re-runs the automatic
-        detection on the reference, <strong>Use reference ROI</strong> resets the current image to the reference ROI,
-        and <strong>Apply reference ROI to all</strong> copies it to every image.</p>
+      <p>In the <strong>ROI</strong> tab, drag any pin (square handle) to reshape a polygon, or drag inside it to
+        move the whole shape. Zoom with the mouse wheel or the −/Fit/+ buttons. <strong>Auto-detect gap</strong>
+        re-runs the automatic detection on the reference, <strong>Use reference ROI</strong> resets the current image
+        to the reference ROI, and <strong>Apply reference ROI to all</strong> copies it to every image.</p>
+      <ul>
+        <li><strong>Pins</strong> — a polygon has 3 to 20 pins. <strong>+ Pin</strong> adds one on the longest edge;
+          clicking a round marker in the middle of an edge adds one there. <strong>− Pin</strong> removes the
+          highlighted pin (the one you touched last); right-clicking a pin removes it too. A polygon may not cross
+          itself, so a pin stops moving where an edge would cross another.</li>
+        <li><strong>More polygons</strong> — <strong>+ ROI</strong> adds another polygon to analyse and
+          <strong>+ Exclusion</strong> adds a red, hatched polygon whose inside is left out (debris, a bubble, the
+          edge of the well). The analysed region is all include polygons minus all exclusions.</li>
+        <li><strong>ROI polygons panel</strong> (right) — lists every polygon of the current image with its type,
+          pin count and area. Click a row to select it, double-click the name to rename it, switch its type, hide
+          its outline or delete it. One include polygon always remains.</li>
+        <li><strong>Save ROI / Load ROI</strong> — saves the polygons of the current image as a <code>.pnoa</code>
+          file and loads them onto another image. A file saved for an image of a different size is refused,
+          because the pins would not line up.</li>
+        <li><strong>Undo / redo</strong> — the ↶ and ↷ buttons, or Ctrl+Z and Ctrl+Y, step through the ROI changes
+          of the current image.</li>
+      </ul>
+      <p>The pin count, perimeter and area of the selected polygon are shown live next to the ROI tools. Changes to
+        the reference ROI are copied to every image that has not been adjusted on its own.</p>
 
       <h3>4. Set the detection parameters</h3>
       <ul>
@@ -213,8 +263,14 @@
 
       <h3>5. Run the analysis</h3>
       <p>Press <strong>Run analysis</strong>. Each image is processed with the real pipeline: ROI masking, histogram
-        equalisation, inversion, top-hat, blur, threshold, size filtering, skeletonisation and tracing. The results
-        table fills in below the viewer; hover a column header for its definition. If you change the ROI or a
+              equalisation, inversion, top-hat, blur, threshold, a second ROI masking, size filtering, skeletonisation and
+              tracing. The results table fills in below the viewer; hover a column header for its definition.
+              <strong>ROI Area</strong> is the analysed area (include polygons minus exclusions) and
+              <strong>Excluded Area</strong> is what the exclusions removed; both are counted in pixels of the analysis
+              mask, so they can differ by a few boundary pixels from the geometric areas in the ROI panel.</p>
+            <p>Since v6.8 the mask is applied again after thresholding, which removes the thin rim that used to be
+              detected along the ROI border. Results can therefore differ slightly from v6.7.x for the same image and
+              ROI. If you change the ROI or a
         parameter afterwards, affected rows turn grey until you run again.</p>
 
       <h3>6. Overlay and scale bar</h3>
@@ -224,13 +280,16 @@
         to the exported overlays.</p>
 
       <h3>7. Export</h3>
-      <p>Press <strong>Export results (ZIP)</strong> to download a single ZIP containing <code>results.csv</code>,
-        <code>results.xlsx</code> and one overlay PNG per analysed image.</p>
+      <p>Press <strong>Export results (ZIP)</strong> to download a single ZIP       containing
+              <code>neurite_results.csv</code>, <code>neurite_results.xlsx</code> and, for each analysed image, an overlay
+              PNG and the <code>.pnoa</code> file of the ROI it was analysed with.</p>
 
       <h3>Tips</h3>
       <ul>
         <li>Your settings are saved in the browser and restored next time; <strong>Reset settings to defaults</strong>
           puts everything back.</li>
+        <li>Drag the borders between the settings panel, the viewer, the results table and the ROI panel to resize
+          them; double-click a border to reset it. The layout is remembered.</li>
         <li>Use the <strong>Tutorial</strong> button (top right) for an interactive walkthrough of every control.</li>
         <li>Use the sun/moon button (top right) to switch between light and dark mode.</li>
       </ul>

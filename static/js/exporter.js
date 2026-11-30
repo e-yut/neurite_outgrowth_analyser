@@ -53,16 +53,21 @@ function canvasToPng(canvas) {
   });
 }
 
-function overlayName(file, used) {
+export function fileStem(file) {
   const dot = file.lastIndexOf('.');
-  const stem = dot > 0 ? file.slice(0, dot) : file;
-  let name = `overlay_${stem}.png`;
-  for (let i = 2; used.has(name.toLowerCase()); i++) name = `overlay_${stem}_${i}.png`;
+  return dot > 0 ? file.slice(0, dot) : file;
+}
+
+// A stem that is unique within the export, so two images with the same name do not collide.
+function uniqueStem(file, used) {
+  const stem = fileStem(file);
+  let name = stem;
+  for (let i = 2; used.has(name.toLowerCase()); i++) name = `${stem}_${i}`;
   used.add(name.toLowerCase());
   return name;
 }
 
-// entries: [{ row, overlay: HTMLCanvasElement }], sb: scale-bar settings.
+// entries: [{ row, overlay: HTMLCanvasElement, pnoa: string }], sb: scale-bar settings.
 export async function buildZip(entries, sb, ppm) {
   const fflate = globalThis.fflate;
   const rows = entries.map((e) => e.row);
@@ -83,7 +88,9 @@ export async function buildZip(entries, sb, ppm) {
     const ctx = c.getContext('2d');
     ctx.drawImage(e.overlay, 0, 0);
     drawScaleBar(ctx, c.width, c.height, sb, ppm);
-    files[overlayName(e.row.file, used)] = [await canvasToPng(c), { level: 0 }];
+    const stem = uniqueStem(e.row.file, used);
+    files[`overlay_${stem}.png`] = [await canvasToPng(c), { level: 0 }];
+    if (e.pnoa) files[`roi_${stem}.pnoa`] = [fflate.strToU8(e.pnoa), { level: 6 }];
   }
   return { zip: fflate.zipSync(files), xlsxError };
 }

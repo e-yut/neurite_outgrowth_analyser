@@ -39,14 +39,11 @@ export function pyRepr(x) {
   return sign + digits.slice(0, exp + 1) + '.' + digits.slice(exp + 1);
 }
 
-// _format_readout_text, plus the micron equivalents.
+// Readout for the selected polygon. r: { name, pins, maxPins, perimeter, area } in pixels.
 export function readoutText(r, ppm) {
-  const px = `T:${pyFixed(r.top, 1)}px R:${pyFixed(r.right, 1)}px ` +
-    `B:${pyFixed(r.bottom, 1)}px L:${pyFixed(r.left, 1)}px | A:${pyFixed(r.area, 0)}px²`;
+  const px = `${r.name}: ${r.pins}/${r.maxPins} pins | P:${pyFixed(r.perimeter, 1)}px | A:${pyFixed(r.area, 0)}px²`;
   if (!(ppm > 0)) return px;
-  const um = `T:${pyFixed(r.top / ppm, 1)}µm R:${pyFixed(r.right / ppm, 1)}µm ` +
-    `B:${pyFixed(r.bottom / ppm, 1)}µm L:${pyFixed(r.left / ppm, 1)}µm | A:${pyFixed(r.area / (ppm * ppm), 0)}µm²`;
-  return px + '\n' + um;
+  return px + '\n' + `P:${pyFixed(r.perimeter / ppm, 1)}µm | A:${pyFixed(r.area / (ppm * ppm), 0)}µm²`;
 }
 
 export const COLUMNS = [
@@ -60,12 +57,14 @@ export const COLUMNS = [
   { key: 'avg_um', label: 'Average Neurite Length (µm)', tip: 'Mean length of detected neurites in microns.', fixed: 2 },
   { key: 'med_px', label: 'Median Neurite Length (px)', tip: 'Median length of detected neurites in pixels.', fixed: 1 },
   { key: 'med_um', label: 'Median Neurite Length (µm)', tip: 'Median length of detected neurites in microns.', fixed: 2 },
-  { key: 'roi_area_px2', label: 'ROI Area (px²)', tip: 'Area of the region of interest in square pixels.' },
-  { key: 'roi_area_um2', label: 'ROI Area (µm²)', tip: 'Area of the region of interest in square microns.', fixed: 0 },
+  { key: 'roi_area_px2', label: 'ROI Area (px²)', tip: 'Analysed area in square pixels: the include polygons minus the exclusions.' },
+  { key: 'roi_area_um2', label: 'ROI Area (µm²)', tip: 'Analysed area in square microns: the include polygons minus the exclusions.', fixed: 0 },
+  { key: 'excluded_area_px2', label: 'Excluded Area (px²)', tip: 'Area removed from the include polygons by the exclusions, in square pixels.' },
+  { key: 'excluded_area_um2', label: 'Excluded Area (µm²)', tip: 'Area removed from the include polygons by the exclusions, in square microns.', fixed: 0 },
 ];
 
 // Keys that are Python ints in the desktop app; everything else numeric is a float.
-const INT_KEYS = new Set(['num', 'tot_px', 'max_px', 'roi_area_px2']);
+const INT_KEYS = new Set(['num', 'tot_px', 'max_px', 'roi_area_px2', 'excluded_area_px2']);
 
 export function cellText(col, row) {
   const v = row[col.key];

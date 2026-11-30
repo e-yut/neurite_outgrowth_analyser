@@ -103,14 +103,56 @@ main {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: 330px minmax(0, 1fr);
+  grid-template-columns: var(--left-w, 330px) 6px minmax(0, 1fr) 6px var(--right-w, 250px);
 }
+
+.splitter { background: var(--line); flex: none; touch-action: none; }
+.splitter-v { cursor: col-resize; }
+.splitter-h { cursor: row-resize; height: 6px; }
+.splitter:hover, .splitter.dragging, .splitter:focus-visible { background: var(--accent); outline: none; }
+body.resizing { user-select: none; }
+body.resizing-v, body.resizing-v * { cursor: col-resize !important; }
+body.resizing-h, body.resizing-h * { cursor: row-resize !important; }
+
+.roi-panel { background: var(--panel); overflow-y: auto; padding: 10px 12px 16px; min-width: 0; }
+.roi-panel h2 { font-size: 14px; margin: 0 0 8px; }
+.roi-panel .hint { color: var(--muted); font-size: 12px; margin: 6px 0; }
+.roi-panel .roi-total { color: var(--text); white-space: pre-line; }
+.roi-list { list-style: none; margin: 0; padding: 0; }
+.roi-list li {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 5px 6px;
+  margin-bottom: 6px;
+  cursor: pointer;
+}
+.roi-list li:hover { background: var(--row-hover); }
+.roi-list li.sel { background: var(--sel-bg); border-color: var(--accent); }
+.roi-list li.hidden-roi .roi-name { opacity: 0.55; }
+.roi-list .roi-head { display: flex; align-items: center; gap: 6px; }
+.roi-list .roi-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.roi-list input.roi-rename { flex: 1; min-width: 0; width: 100%; }
+.roi-list .roi-meta { color: var(--muted); font-size: 12px; margin-top: 2px; }
+.roi-list .icon { font-size: 14px; }
+.badge {
+  display: inline-block;
+  border-radius: 10px;
+  padding: 0 7px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.6;
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+button.badge { cursor: pointer; }
+.badge.include { background: #ffd60a; color: #3a2f00; }
+.badge.exclude { background: #ff453a; color: #fff; }
 
 .panel {
   background: var(--panel);
-  border-right: 1px solid var(--line);
   overflow-y: auto;
   padding: 4px 14px 16px;
+  min-width: 0;
 }
 .panel section { padding: 10px 0; border-bottom: 1px solid var(--line); }
 .panel section:last-child { border-bottom: 0; }
@@ -201,6 +243,8 @@ input[type=number], input[type=text], select {
 .toolbar .tab.active { background: var(--accent); border-color: var(--accent); color: #fff; position: relative; }
 .zoom { margin-left: auto; display: flex; gap: 4px; }
 .zoom button { min-width: 32px; }
+.toolbar .sep { width: 1px; align-self: stretch; background: var(--line); margin: 2px 0; }
+.roi-tools button { padding: 5px 8px; }
 .readout {
   margin: 0 0 0 auto;
   font: 12px/1.35 ui-monospace, Consolas, Menlo, monospace;
@@ -212,8 +256,8 @@ input[type=number], input[type=text], select {
 .stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
 .info { margin: 0; padding: 5px 10px; min-height: 2.2em; background: var(--panel); border-top: 1px solid var(--line); color: var(--muted); font-size: 12.5px; }
 
-.results { border-top: 1px solid var(--line); background: var(--panel); }
-.tablewrap { max-height: 28vh; overflow: auto; }
+.results { background: var(--panel); }
+.tablewrap { height: var(--bottom-h, 24vh); overflow: auto; }
 table { border-collapse: collapse; width: 100%; font-size: 13px; }
 th, td { padding: 5px 8px; text-align: center; border-bottom: 1px solid var(--line); white-space: nowrap; }
 th { position: sticky; top: 0; background: var(--th-bg); font-weight: 600; white-space: normal; min-width: 84px; cursor: help; }
@@ -293,7 +337,10 @@ tbody tr.stale td { color: var(--stale-text); font-style: italic; }
 @media (max-width: 900px) {
   html, body { height: auto; }
   main { display: block; }
-  .panel { border-right: 0; border-bottom: 1px solid var(--line); }
+  .panel { border-bottom: 1px solid var(--line); }
+  .splitter { display: none; }
+  .roi-panel { border-top: 1px solid var(--line); }
+  .results { border-top: 1px solid var(--line); }
   .stage { height: 62vh; flex: none; }
-  .tablewrap { max-height: none; }
+  .tablewrap { height: auto; }
 }

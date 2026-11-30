@@ -129,6 +129,7 @@ const ops = {
         components: r.components,
         kept: r.kept,
         contours: r.contours,
+        area: r.area,
         overlay: rgba,
       },
       transfer: [rgba.buffer],

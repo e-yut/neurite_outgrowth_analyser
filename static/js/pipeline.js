@@ -1,12 +1,14 @@
 /*
  * Neurite Outgrowth Analyser - web edition
- * Image-processing pipeline, a line-by-line port of NeuriteAnalysis_v.6.7.1.py to OpenCV.js.
+ * Image-processing pipeline, the OpenCV.js counterpart of NeuriteAnalysis_v.6.8.py.
  *
  * Classic script (no imports) so it can be loaded with importScripts() in the worker.
  * Usage: const pipeline = NeuritePipeline.create(cv);
  *
  * Images are passed as { id, width, height, rgba } where rgba is a Uint8Array/Uint8ClampedArray.
- * ROIs are four [x, y] integer points: top-left, top-right, bottom-right, bottom-left.
+ * An ROI is a list of polygons { type: 'include' | 'exclude', points: [[x, y], ...] } with integer
+ * points. The analysed region is the union of the include polygons minus the union of the
+ * exclude polygons.
  *
  * The quirks of the desktop script are reproduced on purpose (see README).
  */
@@ -49,25 +51,9 @@
     return n % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
   }
 
-  // _compute_readout: side lengths and shoelace area of the quadrilateral.
-  function roiReadout(pts) {
-    const dist = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1]);
-    let s = 0;
-    for (let i = 0; i < 4; i++) {
-      const j = (i + 1) % 4;
-      s += pts[i][0] * pts[j][1] - pts[j][0] * pts[i][1];
-    }
-    return {
-      top: dist(pts[0], pts[1]),
-      right: dist(pts[1], pts[2]),
-      bottom: dist(pts[3], pts[2]),
-      left: dist(pts[0], pts[3]),
-      area: Math.abs(s) / 2,
-    };
-  }
-
   // The statistics block of run_analysis. lengthsPx is already filtered by min length.
-  function summarise(file, lengthsPx, roi, ppm) {
+  // area: { net, excluded } in pixels, counted from the analysis mask.
+  function summarise(file, lengthsPx, area, ppm) {
     const lengthsUm = lengthsPx.map((lp) => lp / ppm);
     const has = lengthsPx.length > 0;
     let totPx = 0;
@@ -86,7 +72,6 @@
       if (lengthsUm[i] > maxUm) maxUm = lengthsUm[i];
     }
     if (Number.isFinite(comp)) totUm += comp;
-    const areaPx2 = roiReadout(roi).area;
     return {
       file,
       num: lengthsUm.length,
@@ -98,8 +83,10 @@
       avg_um: has ? mean(lengthsUm) : 0,
       med_px: has ? median(lengthsPx) : 0,
       med_um: has ? median(lengthsUm) : 0,
-      roi_area_px2: Math.trunc(areaPx2),
-      roi_area_um2: areaPx2 / (ppm * ppm),
+      roi_area_px2: area.net,
+      roi_area_um2: area.net / (ppm * ppm),
+      excluded_area_px2: area.excluded,
+      excluded_area_um2: area.excluded / (ppm * ppm),
     };
   }
 
@@ -107,17 +94,46 @@
 
   function create(cv) {
     const CC_STAT_AREA = typeof cv.CC_STAT_AREA === 'number' ? cv.CC_STAT_AREA : 4;
-    const white = () => new cv.Scalar(255, 255, 255, 255);
 
-    // One-entry cache of the enhanced image (everything before thresholding), so moving the
-    // threshold sliders does not redo the top-hat. Pure memoisation: same code path either way.
+    // One-entry cache of the enhanced image (everything before thresholding) and the ROI mask,
+    // so moving the threshold sliders does not redo the top-hat. Pure memoisation: same code
+    // path either way.
     let cache = null;
 
     function clearCache() {
       if (cache) {
         cache.blur.delete();
+        cache.mask.delete();
         cache = null;
       }
+    }
+
+    function roiKey(polys) {
+      return polys.map((q) => q.type + ':' + q.points.join(';')).join('|');
+    }
+
+    // Each polygon is filled on its own so that overlapping polygons form a union
+    // (one fillPoly call with several contours would use the even-odd rule).
+    function fillPolys(mask, polys, type, value) {
+      for (const q of polys) {
+        if (q.type !== type) continue;
+        const pts = cv.matFromArray(q.points.length, 1, cv.CV_32SC2, [].concat.apply([], q.points));
+        const vec = new cv.MatVector();
+        vec.push_back(pts);
+        cv.fillPoly(mask, vec, new cv.Scalar(value, value, value, value), cv.LINE_8, 0);
+        vec.delete();
+        pts.delete();
+      }
+    }
+
+    // Returns the mask plus the pixel counts of the include union and of the final mask.
+    function roiMask(rows, cols, polys) {
+      const mask = cv.Mat.zeros(rows, cols, cv.CV_8UC1);
+      fillPolys(mask, polys, 'include', 255);
+      const included = cv.countNonZero(mask);
+      fillPolys(mask, polys, 'exclude', 0);
+      const net = cv.countNonZero(mask);
+      return { mask, net, excluded: included - net };
     }
 
     function grayMat(img) {
@@ -132,14 +148,12 @@
 
     // gray -> ROI mask -> equalizeHist -> invert -> top-hat -> Gaussian blur 5x5
     function enhance(img, roi, topHat) {
-      const key = img.id + '|' + roi.join(';') + '|' + topHat;
-      if (cache && cache.key === key) return cache.blur;
+      const key = img.id + '|' + roiKey(roi) + '|' + topHat;
+      if (cache && cache.key === key) return cache;
       clearCache();
 
       const gray = grayMat(img);
-      const mask = cv.Mat.zeros(gray.rows, gray.cols, cv.CV_8UC1);
-      const pts = cv.matFromArray(4, 1, cv.CV_32SC2, [].concat.apply([], roi));
-      cv.fillConvexPoly(mask, pts, white(), cv.LINE_8, 0);
+      const { mask, net, excluded } = roiMask(gray.rows, gray.cols, roi);
       const masked = new cv.Mat();
       cv.bitwise_and(gray, mask, masked);
 
@@ -153,9 +167,9 @@
       const blur = new cv.Mat();
       cv.GaussianBlur(tht, blur, new cv.Size(5, 5), 0, 0, cv.BORDER_DEFAULT);
 
-      [gray, mask, pts, masked, eq, inv, ker, tht].forEach((m) => m.delete());
-      cache = { key, blur };
-      return blur;
+      [gray, masked, eq, inv, ker, tht].forEach((m) => m.delete());
+      cache = { key, blur, mask, net, excluded };
+      return cache;
     }
 
     function binarise(blur, p) {
@@ -220,10 +234,12 @@
     }
 
     function segment(img, roi, p) {
-      const blur = enhance(img, roi, p.topHat);
-      const { bw, thr, otsu } = binarise(blur, p);
+      const enh = enhance(img, roi, p.topHat);
+      const { bw, thr, otsu } = binarise(enh.blur, p);
+      // Mask again: the enhancement steps leave a rim along the polygon edges.
+      cv.bitwise_and(bw, enh.mask, bw);
       const { clean, components, kept } = filterArea(bw, p.minArea);
-      return { bw, clean, thr, otsu, components, kept };
+      return { bw, clean, thr, otsu, components, kept, area: { net: enh.net, excluded: enh.excluded } };
     }
 
     // Returns the neurite lengths (px, >= minLength) and the skeleton as a byte array.
@@ -251,6 +267,7 @@
         components: seg.components,
         kept: seg.kept,
         contours: total,
+        area: seg.area,
       };
     }
 
@@ -375,5 +392,5 @@
     return { enhance, segment, analyse, preview, overlay, autoRoi, clearCache };
   }
 
-  root.NeuritePipeline = { create, summarise, roiReadout, mean, median, pairwiseSum };
+  root.NeuritePipeline = { create, summarise, mean, median, pairwiseSum };
 })(typeof self !== 'undefined' ? self : this);

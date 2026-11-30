@@ -1,7 +1,16 @@
-// Image viewer with zoom/pan and an editable quadrilateral ROI (four corners + whole-shape drag).
+// Image viewer with zoom/pan and an editable set of ROI polygons (3 to 20 pins each).
 
-const HANDLE = 7; // handle half-size in CSS pixels
+import { MIN_PINS, MAX_PINS, selfIntersects, pointInPolygon, longestEdge } from './roi.js';
+
+const HANDLE = 6; // pin half-size in CSS pixels
 const HIT = 12;
+const GHOST = 4; // radius of the "add a pin here" marker in the middle of an edge
+const GHOST_MIN_EDGE = 36; // edges shorter than this on screen get no marker
+
+const COLORS = {
+  include: { line: '#ffd60a', fill: 'rgba(255, 214, 10, 0.10)' },
+  exclude: { line: '#ff453a', fill: 'rgba(255, 69, 58, 0.10)' },
+};
 
 export class Viewer {
   constructor(canvas) {
@@ -10,15 +19,21 @@ export class Viewer {
     this.source = null;
     this.w = 0;
     this.h = 0;
-    this.roi = null;
+    this.polys = null; // [{ name, type, points, visible }], edited in place
+    this.sel = -1; // index of the selected polygon
+    this.pin = -1; // index of the active pin in the selected polygon
     this.editable = false;
     this.scale = 1;
     this.ox = 0;
     this.oy = 0;
     this.message = '';
-    this.onRoiChange = null; // (roi, done) => void
+    this.onBeforeEdit = null; // () => void, once before each change (undo snapshot)
+    this.onEdit = null; // (done) => void, while dragging (done = false) and when a change is complete
+    this.onSelect = null; // (index) => void
+    this.onReject = null; // (message) => void
     this.drag = null;
     this._fitted = false;
+    this._hatch = null;
 
     canvas.addEventListener('pointerdown', (e) => this._down(e));
     canvas.addEventListener('pointermove', (e) => this._move(e));
@@ -26,6 +41,7 @@ export class Viewer {
     canvas.addEventListener('pointercancel', (e) => this._up(e));
     canvas.addEventListener('wheel', (e) => this._wheel(e), { passive: false });
     canvas.addEventListener('dblclick', () => this.fit());
+    canvas.addEventListener('contextmenu', (e) => this._context(e));
     new ResizeObserver(() => this._resize()).observe(canvas.parentElement);
     this._resize();
   }
@@ -43,8 +59,10 @@ export class Viewer {
     this.draw();
   }
 
-  setRoi(roi, editable) {
-    this.roi = roi;
+  setRois(polys, sel, editable) {
+    if (polys !== this.polys || sel !== this.sel) this.pin = -1;
+    this.polys = polys;
+    this.sel = polys && sel >= 0 && sel < polys.length ? sel : -1;
     this.editable = !!editable;
     this.draw();
   }
@@ -77,6 +95,74 @@ export class Viewer {
     this.draw();
   }
 
+  /* ---------- pin editing ---------- */
+
+  _selected() {
+    const q = this.editable && this.polys && this.sel >= 0 ? this.polys[this.sel] : null;
+    return q && q.visible !== false ? q : null; // a hidden polygon cannot be edited
+  }
+
+  _reject(message) {
+    if (this.onReject) this.onReject(message);
+  }
+
+  // Inserts a pin in the middle of an edge (edge i runs from pin i to pin i + 1).
+  // Returns the index of the new pin, or -1 when it could not be added.
+  _insertPin(edge) {
+    const q = this._selected();
+    if (!q) return -1;
+    if (q.points.length >= MAX_PINS) {
+      this._reject(`A polygon can have at most ${MAX_PINS} pins.`);
+      return -1;
+    }
+    const a = q.points[edge];
+    const b = q.points[(edge + 1) % q.points.length];
+    const next = q.points.slice();
+    next.splice(edge + 1, 0, [Math.round((a[0] + b[0]) / 2), Math.round((a[1] + b[1]) / 2)]);
+    if (selfIntersects(next)) {
+      this._reject('That edge is too short for another pin.');
+      return -1;
+    }
+    if (this.onBeforeEdit) this.onBeforeEdit();
+    q.points = next;
+    this.pin = edge + 1;
+    return this.pin;
+  }
+
+  // Adds a pin on the longest edge of the selected polygon.
+  addPin() {
+    const q = this._selected();
+    if (!q || this._insertPin(longestEdge(q.points)) < 0) return false;
+    this.draw();
+    if (this.onEdit) this.onEdit(true);
+    return true;
+  }
+
+  // Removes the given pin (default: the active pin, else the last one).
+  removePin(index) {
+    const q = this._selected();
+    if (!q) return false;
+    if (q.points.length <= MIN_PINS) {
+      this._reject(`A polygon needs at least ${MIN_PINS} pins.`);
+      return false;
+    }
+    if (index === undefined) index = this.pin >= 0 && this.pin < q.points.length ? this.pin : q.points.length - 1;
+    const next = q.points.slice();
+    next.splice(index, 1);
+    if (selfIntersects(next)) {
+      this._reject('That pin cannot be removed: the polygon would cross itself.');
+      return false;
+    }
+    if (this.onBeforeEdit) this.onBeforeEdit();
+    q.points = next;
+    this.pin = -1;
+    this.draw();
+    if (this.onEdit) this.onEdit(true);
+    return true;
+  }
+
+  /* ---------- pointer handling ---------- */
+
   _resize() {
     const c = this.canvas;
     const dpr = window.devicePixelRatio || 1;
@@ -102,11 +188,12 @@ export class Viewer {
     return [p[0] * this.scale + this.ox, p[1] * this.scale + this.oy];
   }
 
-  _hitHandle(p) {
-    if (!this.roi || !this.editable) return -1;
+  _hitPin(p) {
+    const q = this._selected();
+    if (!q) return -1;
     let best = -1;
     let bestD = HIT;
-    this.roi.forEach((pt, i) => {
+    q.points.forEach((pt, i) => {
       const s = this._toScreen(pt);
       const d = Math.hypot(s[0] - p[0], s[1] - p[1]);
       if (d <= bestD) {
@@ -117,30 +204,41 @@ export class Viewer {
     return best;
   }
 
-  _inside(ip) {
-    if (!this.roi || !this.editable) return false;
-    let inside = false;
-    const r = this.roi;
-    for (let i = 0, j = 3; i < 4; j = i++) {
-      if ((r[i][1] > ip[1]) !== (r[j][1] > ip[1]) &&
-        ip[0] < ((r[j][0] - r[i][0]) * (ip[1] - r[i][1])) / (r[j][1] - r[i][1]) + r[i][0]) {
-        inside = !inside;
+  // Screen positions of the edge midpoints that offer "add a pin here".
+  _ghosts() {
+    const q = this._selected();
+    if (!q || q.points.length >= MAX_PINS) return [];
+    const out = [];
+    const pts = q.points.map((pt) => this._toScreen(pt));
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[i];
+      const b = pts[(i + 1) % pts.length];
+      if (Math.hypot(a[0] - b[0], a[1] - b[1]) >= GHOST_MIN_EDGE) {
+        out.push({ edge: i, x: (a[0] + b[0]) / 2, y: (a[1] + b[1]) / 2 });
       }
     }
-    return inside;
+    return out;
   }
 
-  _down(e) {
-    if (!this.source || e.button > 1) return;
-    const p = this._pos(e);
-    const corner = e.button === 0 ? this._hitHandle(p) : -1;
-    if (corner >= 0) {
-      this.drag = { type: 'corner', corner };
-    } else if (e.button === 0 && !e.shiftKey && this._inside(this._toImage(p))) {
-      this.drag = { type: 'shape', start: this._toImage(p), orig: this.roi.map((q) => q.slice()) };
-    } else {
-      this.drag = { type: 'pan', start: p, ox: this.ox, oy: this.oy };
+  _hitGhost(p) {
+    for (const g of this._ghosts()) {
+      if (Math.hypot(g.x - p[0], g.y - p[1]) <= GHOST + 5) return g.edge;
     }
+    return -1;
+  }
+
+  // Polygon under an image point: the selected one first, then the others from the top down.
+  _hitPolygon(ip) {
+    if (!this.editable || !this.polys) return -1;
+    const q = this._selected();
+    if (q && q.visible !== false && pointInPolygon(q.points, ip)) return this.sel;
+    for (let i = this.polys.length - 1; i >= 0; i--) {
+      if (i !== this.sel && this.polys[i].visible !== false && pointInPolygon(this.polys[i].points, ip)) return i;
+    }
+    return -1;
+  }
+
+  _capture(e) {
     try {
       this.canvas.setPointerCapture(e.pointerId);
     } catch (err) {
@@ -149,12 +247,46 @@ export class Viewer {
     e.preventDefault();
   }
 
+  _down(e) {
+    if (!this.source || e.button > 1) return;
+    const p = this._pos(e);
+    const left = e.button === 0 && !e.shiftKey;
+    let hit;
+    if (left && (hit = this._hitPin(p)) >= 0) {
+      this.pin = hit;
+      this.drag = { type: 'pin', pin: hit };
+      this.draw();
+    } else if (left && (hit = this._hitGhost(p)) >= 0) {
+      const pin = this._insertPin(hit);
+      // The pin exists from now on, so releasing without moving still counts as a change.
+      if (pin >= 0) this.drag = { type: 'pin', pin, started: true, moved: true };
+      this.draw();
+      if (pin < 0) return;
+    } else if (left && (hit = this._hitPolygon(this._toImage(p))) >= 0) {
+      if (hit !== this.sel) {
+        this.sel = hit;
+        this.pin = -1;
+        if (this.onSelect) this.onSelect(hit);
+      }
+      this.drag = { type: 'shape', start: this._toImage(p), orig: this.polys[hit].points.map((q) => q.slice()) };
+      this.draw();
+    } else {
+      this.drag = { type: 'pan', start: p, ox: this.ox, oy: this.oy };
+    }
+    this._capture(e);
+  }
+
   _move(e) {
     const p = this._pos(e);
     const d = this.drag;
     if (!d) {
-      const c = this._hitHandle(p) >= 0 ? 'crosshair' : this._inside(this._toImage(p)) ? 'move' : 'grab';
-      this.canvas.style.cursor = this.source ? c : 'default';
+      let c = 'default';
+      if (this.source) {
+        c = this._hitPin(p) >= 0 ? 'crosshair'
+          : this._hitGhost(p) >= 0 ? 'copy'
+            : this._hitPolygon(this._toImage(p)) >= 0 ? 'move' : 'grab';
+      }
+      this.canvas.style.cursor = c;
       return;
     }
     if (d.type === 'pan') {
@@ -163,25 +295,39 @@ export class Viewer {
       this.draw();
       return;
     }
+    const q = this.polys[this.sel];
     const ip = this._toImage(p);
-    if (d.type === 'corner') {
-      this.roi[d.corner] = [
+    if (d.type === 'pin') {
+      const next = [
         Math.max(0, Math.min(this.w, Math.round(ip[0]))),
         Math.max(0, Math.min(this.h, Math.round(ip[1]))),
       ];
+      const prev = q.points[d.pin];
+      if (next[0] === prev[0] && next[1] === prev[1]) return;
+      const pts = q.points.slice();
+      pts[d.pin] = next;
+      if (selfIntersects(pts)) return; // the pin stays where it was
+      if (!d.started && this.onBeforeEdit) this.onBeforeEdit();
+      d.started = true;
+      q.points = pts;
     } else {
-      // Rigid move: clamp the offset so every corner stays inside the image.
+      // Rigid move: clamp the offset so every pin stays inside the image.
       let dx = Math.round(ip[0] - d.start[0]);
       let dy = Math.round(ip[1] - d.start[1]);
-      for (const q of d.orig) {
-        dx = Math.max(-q[0], Math.min(this.w - q[0], dx));
-        dy = Math.max(-q[1], Math.min(this.h - q[1], dy));
+      for (const o of d.orig) {
+        dx = Math.max(-o[0], Math.min(this.w - o[0], dx));
+        dy = Math.max(-o[1], Math.min(this.h - o[1], dy));
       }
-      this.roi = d.orig.map((q) => [q[0] + dx, q[1] + dy]);
+      if (!d.started) {
+        if (!dx && !dy) return;
+        if (this.onBeforeEdit) this.onBeforeEdit();
+        d.started = true;
+      }
+      q.points = d.orig.map((o) => [o[0] + dx, o[1] + dy]);
     }
     d.moved = true;
     this.draw();
-    if (this.onRoiChange) this.onRoiChange(this.roi, false);
+    if (this.onEdit) this.onEdit(false);
   }
 
   _up(e) {
@@ -189,7 +335,14 @@ export class Viewer {
     if (!d) return;
     this.drag = null;
     if (this.canvas.hasPointerCapture(e.pointerId)) this.canvas.releasePointerCapture(e.pointerId);
-    if (d.moved && this.onRoiChange) this.onRoiChange(this.roi, true);
+    if (d.moved && d.type !== 'pan' && this.onEdit) this.onEdit(true);
+  }
+
+  _context(e) {
+    if (!this.source || !this.editable) return;
+    e.preventDefault();
+    const hit = this._hitPin(this._pos(e));
+    if (hit >= 0) this.removePin(hit);
   }
 
   _wheel(e) {
@@ -197,6 +350,86 @@ export class Viewer {
     e.preventDefault();
     const p = this._pos(e);
     this.zoomBy(Math.exp(-e.deltaY * (e.deltaMode === 1 ? 0.05 : 0.0015)), p[0], p[1]);
+  }
+
+  /* ---------- drawing ---------- */
+
+  _hatchPattern() {
+    if (!this._hatch) {
+      const t = document.createElement('canvas');
+      t.width = 8;
+      t.height = 8;
+      const g = t.getContext('2d');
+      g.strokeStyle = 'rgba(255, 69, 58, 0.55)';
+      g.lineWidth = 1;
+      g.beginPath();
+      g.moveTo(-2, 2);
+      g.lineTo(2, -2);
+      g.moveTo(0, 8);
+      g.lineTo(8, 0);
+      g.moveTo(6, 10);
+      g.lineTo(10, 6);
+      g.stroke();
+      this._hatch = this.ctx.createPattern(t, 'repeat');
+    }
+    return this._hatch;
+  }
+
+  _drawPolygon(q, selected) {
+    const ctx = this.ctx;
+    const col = COLORS[q.type] || COLORS.include;
+    const pts = q.points.map((pt) => this._toScreen(pt));
+    ctx.beginPath();
+    pts.forEach((s, i) => (i ? ctx.lineTo(s[0], s[1]) : ctx.moveTo(s[0], s[1])));
+    ctx.closePath();
+    if (this.editable) {
+      ctx.fillStyle = col.fill;
+      ctx.fill();
+      if (q.type === 'exclude') {
+        ctx.fillStyle = this._hatchPattern();
+        ctx.fill();
+      }
+    }
+    ctx.lineWidth = selected ? 2.5 : 1.5;
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.65)';
+    ctx.setLineDash([]);
+    ctx.stroke();
+    ctx.strokeStyle = col.line;
+    ctx.setLineDash(this.editable ? [] : [6, 5]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    if (!this.editable) return;
+
+    if (q.name) {
+      ctx.font = '12px system-ui, sans-serif';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'bottom';
+      const x = pts[0][0] + 10;
+      const y = pts[0][1] - 8;
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = 'rgba(0, 0, 0, 0.75)';
+      ctx.strokeText(q.name, x, y);
+      ctx.fillStyle = col.line;
+      ctx.fillText(q.name, x, y);
+    }
+    if (!selected) return;
+
+    for (const g of this._ghosts()) {
+      ctx.beginPath();
+      ctx.arc(g.x, g.y, GHOST, 0, 2 * Math.PI);
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
+      ctx.fill();
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = col.line;
+      ctx.stroke();
+    }
+    pts.forEach((s, i) => {
+      ctx.fillStyle = i === this.pin ? '#ffffff' : col.line;
+      ctx.strokeStyle = '#111';
+      ctx.lineWidth = 1.5;
+      ctx.fillRect(s[0] - HANDLE, s[1] - HANDLE, 2 * HANDLE, 2 * HANDLE);
+      ctx.strokeRect(s[0] - HANDLE, s[1] - HANDLE, 2 * HANDLE, 2 * HANDLE);
+    });
   }
 
   draw() {
@@ -215,32 +448,12 @@ export class Viewer {
       ctx.drawImage(this.source, this.ox, this.oy, this.w * this.scale, this.h * this.scale);
     }
 
-    if (this.source && this.roi) {
-      const pts = this.roi.map((q) => this._toScreen(q));
-      ctx.beginPath();
-      pts.forEach((q, i) => (i ? ctx.lineTo(q[0], q[1]) : ctx.moveTo(q[0], q[1])));
-      ctx.closePath();
-      if (this.editable) {
-        ctx.fillStyle = 'rgba(255, 214, 10, 0.10)';
-        ctx.fill();
-      }
-      ctx.lineWidth = 2;
-      ctx.strokeStyle = 'rgba(0, 0, 0, 0.65)';
-      ctx.setLineDash([]);
-      ctx.stroke();
-      ctx.strokeStyle = '#ffd60a';
-      ctx.setLineDash(this.editable ? [] : [6, 5]);
-      ctx.stroke();
-      ctx.setLineDash([]);
-      if (this.editable) {
-        for (const q of pts) {
-          ctx.fillStyle = '#ffd60a';
-          ctx.strokeStyle = '#111';
-          ctx.lineWidth = 1.5;
-          ctx.fillRect(q[0] - HANDLE, q[1] - HANDLE, 2 * HANDLE, 2 * HANDLE);
-          ctx.strokeRect(q[0] - HANDLE, q[1] - HANDLE, 2 * HANDLE, 2 * HANDLE);
-        }
-      }
+    if (this.source && this.polys) {
+      this.polys.forEach((q, i) => {
+        if (q.visible !== false && i !== this.sel) this._drawPolygon(q, false);
+      });
+      const q = this.sel >= 0 ? this.polys[this.sel] : null;
+      if (q && q.visible !== false) this._drawPolygon(q, this.editable);
     }
 
     if (this.message) {
