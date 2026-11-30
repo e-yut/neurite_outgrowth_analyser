@@ -1,0 +1,67 @@
+name: Build standalone apps
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  SCRIPT: NeuriteAnalysis_v.6.8.py
+  APP: NeuriteOutgrowthAnalyser
+  VERSION: "6.8"
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            name: Windows-x64
+          - os: macos-latest
+            name: macOS-AppleSilicon
+          - os: macos-15-intel
+            name: macOS-Intel
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: python -m pip install pillow opencv-python-headless numpy pandas openpyxl pyinstaller
+      - name: Build (Windows)
+        if: runner.os == 'Windows'
+        run: python -m PyInstaller --noconfirm --clean --windowed --onefile --name ${{ env.APP }} ${{ env.SCRIPT }}
+      - name: Build (macOS)
+        if: runner.os == 'macOS'
+        run: >
+          python -m PyInstaller --noconfirm --clean --windowed --name ${{ env.APP }}
+          --osx-bundle-identifier io.github.e-yut.neurite-outgrowth-analyser ${{ env.SCRIPT }}
+      - name: Self-test and package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $env:NOA_SELFTEST_LOG = "$PWD\selftest.log"
+          $p = Start-Process -FilePath "dist\$env:APP.exe" -ArgumentList "--selftest" -Wait -PassThru
+          if (Test-Path selftest.log) { Get-Content selftest.log }
+          if ($p.ExitCode -ne 0) { throw "self-test failed with exit code $($p.ExitCode)" }
+          New-Item -ItemType Directory out | Out-Null
+          Copy-Item "dist\$env:APP.exe" "out\$env:APP-$env:VERSION-${{ matrix.name }}.exe"
+      - name: Self-test and package (macOS)
+        if: runner.os == 'macOS'
+        timeout-minutes: 5
+        run: |
+          "dist/$APP.app/Contents/MacOS/$APP" --selftest
+          codesign --verify --deep "dist/$APP.app" || codesign --force --deep -s - "dist/$APP.app"
+          mkdir out
+          ditto -c -k --sequesterRsrc --keepParent "dist/$APP.app" "out/$APP-$VERSION-${{ matrix.name }}.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.APP }}-${{ matrix.name }}
+          path: out/*
+          if-no-files-found: error
+          compression-level: 0

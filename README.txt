@@ -56,7 +56,10 @@ more than 20 pins, a pin outside the image, or edges that cross.
 
 Web edition (v6.8)
 ------------------
-Live: https://e-yut.github.io/neurite_outgrowth_analyser/
+Live: https://e-yut.github.io/neurite_outgrowth_analyser/v6.8/
+(v6.7.2 stays available at https://e-yut.github.io/neurite_outgrowth_analyser/v6.7.2/
+so that earlier analyses can be reproduced; the address without a version
+shows a page with both.)
 
 The browser-only edition of the analyser is index.html plus the static/
 folder. It needs no Python, no installation and no server: images are decoded
@@ -137,6 +140,24 @@ Script filename: NeuriteAnalysis_v.6.8.py
 
 The previous script, NeuriteAnalysis_v.6.7.1.py, is kept in the repository so
 that earlier analyses can be reproduced.
+
+Standalone apps (no Python needed)
+----------------------------------
+The desktop edition is also available as a ready-to-run app for Windows (.exe)
+and macOS (.app, Apple Silicon and Intel), from
+https://github.com/e-yut/neurite_outgrowth_analyser/releases and
+https://e-yut.github.io/
+
+- Windows: download the .exe and double-click it. The first start takes a few
+  seconds. If SmartScreen appears, choose "More info", then "Run anyway".
+- macOS: unzip, then right-click NeuriteOutgrowthAnalyser.app and choose
+  "Open" the first time.
+
+The apps are not code-signed with a paid developer certificate, which is why
+the operating system asks for confirmation. They are built from
+NeuriteAnalysis_v.6.8.py with PyInstaller by the GitHub Actions workflow in
+.github/workflows/standalone.yml, which also starts each app with --selftest
+before it is packaged.
 
 Main features
 -------------

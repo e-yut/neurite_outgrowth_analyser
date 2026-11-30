@@ -13,6 +13,7 @@ import json
 import math
 import os
 import re
+import sys
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk, colorchooser, simpledialog
 from PIL import Image, ImageTk
@@ -1460,6 +1461,37 @@ class NeuriteApp:
         messagebox.showinfo("Exported", f"Saved CSV, overlays and ROI files to {out}")
 
 
+def _selftest(root):
+    """Used by the standalone build (--selftest): checks that the packaged app starts,
+    analyses an image and can write its export formats, then exits with 0 or 1."""
+    import tempfile
+    import traceback
+    log = os.environ.get("NOA_SELFTEST_LOG")
+    try:
+        root.update()
+        img = np.full((200, 300, 3), 200, dtype=np.uint8)
+        cv2.line(img, (20, 100), (280, 100), (20, 20, 20), 5)
+        polys = [{"name": "ROI 1", "type": "include", "points": [[0, 0], [300, 0], [300, 200], [0, 200]]},
+                 {"name": "Exclusion 1", "type": "exclude", "points": [[200, 0], [300, 0], [300, 200], [200, 200]]}]
+        lengths, sk, net, excluded = analyse_image(img, polys, manual_thresh=100)
+        assert lengths and net == 40000 and excluded > 0, (lengths, net, excluded)
+        ImageTk.PhotoImage(Image.fromarray(sk))
+        with tempfile.TemporaryDirectory() as tmp:
+            write_image(os.path.join(tmp, "overlay.tif"), img)
+            assert read_image(os.path.join(tmp, "overlay.tif")) is not None
+            pd.DataFrame([{"num": len(lengths)}]).to_excel(os.path.join(tmp, "results.xlsx"), index=False)
+        message, code = f"selftest ok: {len(lengths)} neurite(s), net {net}, excluded {excluded}", 0
+    except Exception:
+        message, code = traceback.format_exc(), 1
+    if log:
+        with open(log, "w", encoding="utf-8") as f:
+            f.write(message + "\n")
+    else:
+        print(message)
+    root.destroy()
+    sys.exit(code)
+
+
 # --------------------------
 # Run application & optional config
 # --------------------------
@@ -1483,4 +1515,6 @@ if __name__ == "__main__":
             pass
 
     app = NeuriteApp(root)
+    if "--selftest" in sys.argv:
+        _selftest(root)
     root.mainloop()
