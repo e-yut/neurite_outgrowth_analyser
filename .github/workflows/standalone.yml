@@ -26,8 +26,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Install
@@ -59,7 +59,7 @@ jobs:
           codesign --verify --deep "dist/$APP.app" || codesign --force --deep -s - "dist/$APP.app"
           mkdir out
           ditto -c -k --sequesterRsrc --keepParent "dist/$APP.app" "out/$APP-$VERSION-${{ matrix.name }}.zip"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ env.APP }}-${{ matrix.name }}
           path: out/*
