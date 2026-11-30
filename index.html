@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Neurite Outgrowth Analyser · web editions</title>
+<meta name="description" content="Quantify neurite outgrowth from microscopy images in your browser. Choose a version.">
+<style>
+  :root { --bg:#0f172a; --card:#1e293b; --text:#e2e8f0; --muted:#94a3b8; --accent:#38bdf8; }
+  @media (prefers-color-scheme: light) {
+    :root { --bg:#f8fafc; --card:#fff; --text:#0f172a; --muted:#475569; --accent:#0369a1; }
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; font:16px/1.6 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--text); }
+  main { max-width:760px; margin:0 auto; padding:0 1.25rem; }
+  header { padding:4rem 0 2rem; text-align:center; }
+  h1 { font-size:clamp(1.8rem,5vw,2.6rem); margin:0 0 .5rem; }
+  header p { color:var(--muted); max-width:36rem; margin:0 auto; }
+  .grid { display:grid; gap:1.25rem; grid-template-columns:repeat(auto-fill,minmax(280px,1fr)); padding-bottom:2rem; }
+  .card { background:var(--card); border-radius:12px; padding:1.4rem; text-decoration:none; color:inherit; border:1px solid transparent; transition:transform .15s,border-color .15s; display:block; }
+  .card:hover, .card:focus-visible { transform:translateY(-3px); border-color:var(--accent); }
+  .card h2 { margin:0 0 .4rem; color:var(--accent); font-size:1.17rem; }
+  .card p { margin:0; color:var(--muted); font-size:.95rem; }
+  .badge { display:inline-block; margin-left:.4rem; padding:.1rem .5rem; border-radius:999px; border:1px solid var(--accent); color:var(--accent); font-size:.7rem; font-weight:700; vertical-align:middle; }
+  .note { color:var(--muted); font-size:.95rem; }
+  footer { text-align:center; color:var(--muted); padding:1rem 0 3rem; font-size:.9rem; }
+  a { color:var(--accent); }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Neurite Outgrowth Analyser</h1>
+    <p>Quantify neurite outgrowth from microscopy images in your browser. Images are analysed on your own computer and are never uploaded.</p>
+  </header>
+
+  <div class="grid">
+    <a class="card" href="v6.8/">
+      <h2>Web edition <span class="badge">v6.8</span> ↗</h2>
+      <p>Current version. Multi-pin ROI polygons (3 to 20 pins), exclusion polygons, .pnoa ROI files, an ROI list panel and resizable panels.</p>
+    </a>
+    <a class="card" href="v6.7.2/">
+      <h2>Web edition <span class="badge">v6.7.2</span> ↗</h2>
+      <p>Previous version with a single four-pin ROI. Kept so that earlier analyses can be reproduced.</p>
+    </a>
+  </div>
+
+  <p class="note">Use one version for a whole experiment. From v6.8 the ROI mask is applied again after thresholding, so counts and lengths can differ slightly from v6.7.x on the same images.</p>
+
+  <footer><a href="https://github.com/e-yut/neurite_outgrowth_analyser">Source and desktop app</a> · <a href="https://e-yut.github.io/">e-yut.github.io</a></footer>
+</main>
+</body>
+</html>
